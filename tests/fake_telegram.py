@@ -41,6 +41,8 @@ class FakeTelegram(BaseRequest):
 
     async def do_request(self, url, method, request_data=None, read_timeout=None,
                          write_timeout=None, connect_timeout=None, pool_timeout=None):
+        if "/file/bot" in url:  # تنزيل ملف
+            return 200, b"%PDF-1.4 fake lesson content"
         api = url.rsplit("/", 1)[-1]
         params = dict(request_data.parameters) if request_data else {}
         self.calls.append((api, params))
@@ -54,7 +56,11 @@ class FakeTelegram(BaseRequest):
         elif api == "sendDocument":
             res = self._msg(params["chat_id"], None, params.get("reply_markup"),
                             caption=params.get("caption"),
-                            document={"file_id": "F", "file_unique_id": "U"})
+                            document={"file_id": f"DOC{next(self.msg_ids)}", "file_unique_id": "U"})
+        elif api == "sendVoice":
+            res = self._msg(params["chat_id"], None, params.get("reply_markup"),
+                            caption=params.get("caption"),
+                            voice={"file_id": f"VOICE{next(self.msg_ids)}", "file_unique_id": "v", "duration": 1})
         elif api == "copyMessage":
             res = {"message_id": next(self.msg_ids)}
         elif api == "editMessageText":
@@ -67,7 +73,9 @@ class FakeTelegram(BaseRequest):
         elif api == "getChatMember":
             res = {"status": "left", "user": {"id": int(params["user_id"]), "is_bot": False, "first_name": "x"}}
         elif api == "getFile":
-            res = {"file_id": params["file_id"], "file_unique_id": "u", "file_size": 10, "file_path": "doc.json"}
+            fid = params["file_id"]
+            path = "doc.json" if "json" in fid.lower() else ("docs/f.xlsx" if fid.startswith("XLS") else "documents/f.pdf")
+            res = {"file_id": fid, "file_unique_id": "u", "file_size": 10, "file_path": path}
         if isinstance(res, dict) and "message_id" in res:
             self.calls[-1][1]["_mid"] = res["message_id"]
         return 200, json.dumps({"ok": True, "result": res}).encode()

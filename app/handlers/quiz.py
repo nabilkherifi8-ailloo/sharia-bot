@@ -64,6 +64,8 @@ async def menu_view(uid: int):
     rows.append([("📚 اختبار في مادة", "Q:subj:0")])
     if total_rev:
         rows.append([(f"🔁 راجع أخطائي ({due})" if due else "🔁 أخطائي (لا شيء مستحق الآن)", "Q:go:r")])
+    if total_rev >= 2:
+        rows.append([("🧠 حلّل أخطائي بالمساعد الذكي", "X:an")])
     rows.append([("🏆 الترتيب", "P:board:w"), ("🏠 الرئيسية", "home")])
     return "\n".join(lines), kb(*rows)
 
