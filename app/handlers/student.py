@@ -65,7 +65,9 @@ HELP = (
     "🤖 <b>المساعد الذكي</b> — اسأل في الفقه والأصول والحديث والتفسير\n"
     "📄 <b>داخل كل درس PDF</b> — زر 🤖: ملخص، اسأل عن الدرس، اختبر فهمك، استمع للملخص\n"
     "🧠 <b>حلّل أخطائي</b> — من قائمة الاختبارات: تحليل نقاط ضعفك وخطة مذاكرة\n"
-    "🕌 <b>الصلاة</b> — مواقيت ولايتك (58 ولاية)\n"
+    "🕌 <b>الصلاة</b> — مواقيت ولايتك (58 ولاية) وتنبيه اختياري قبل الأذان\n"
+    "📿 <b>الأذكار</b> — أذكار الصباح والمساء كاملة ذكراً ذكراً بالعدّاد\n"
+    "📖 <b>وردي من القرآن</b> — هدف يومي وتقدّم نحو الختمة\n"
     "🗓️ <b>التقويم</b> — الامتحانات والعطل مع العدّ التنازلي\n"
     "🗒️ <b>ملاحظاتي</b> — دفتر ملاحظات خاص بك\n"
     "💬 <b>راسل المشرفين</b> — سؤال أو اقتراح أو بلاغ\n\n"
@@ -75,7 +77,8 @@ HELP = (
 
 
 async def help_view(update, context, args=None):
-    await safe_edit(update.callback_query.message, HELP, kb([("🏠 الرئيسية", "home")]))
+    await safe_edit(update.callback_query.message, HELP,
+                    kb([("❓ الأسئلة الشائعة", "FAQ:0")], [("🏠 الرئيسية", "home")]))
 
 
 async def cmd_help(update: Update, context):
@@ -425,7 +428,49 @@ async def poll_vote(update: Update, context, args):
 
 
 # ────────────────────────────────────────────────────────────────
-#  مراسلة المشرفين
+#  الأسئلة الشائعة
+# ────────────────────────────────────────────────────────────────
+
+async def faq_view(update: Update, context, args):
+    q = update.callback_query
+    items = await content.faq()
+    sub = args[0] if args else "0"
+    if sub == "v":
+        i = int(args[1])
+        if not 0 <= i < len(items):
+            return await q.answer("غير موجود")
+        back = "FAQ:0"
+        rows = [[("⬅️ الأسئلة الشائعة", back), ("🏠 الرئيسية", "home")]]
+        if context.user_data.get("free"):
+            rows.insert(0, [("📨 لم يُجب سؤالي — أرسله للمشرفين", "FT:mf")])
+        return await safe_edit(q.message, f"❓ <b>{esc(items[i]['q'])}</b>\n\n{esc(items[i]['a'])}", kb(*rows))
+    page = int(sub) if sub.isdigit() else 0
+    if not items:
+        return await safe_edit(q.message, "❓ <b>الأسئلة الشائعة</b>\n\nلم تُضف أسئلة بعد.",
+                               kb([("💬 راسل المشرفين", "MSG:ask"), ("🏠 الرئيسية", "home")]))
+    size = 10
+    rows = [[(it["q"][:60], f"FAQ:v:{i}")] for i, it in enumerate(items)][page * size:(page + 1) * size]
+    rows.append(pager_row("FAQ:", page, len(items), size))
+    rows.append([("💬 لم أجد جوابي — راسل المشرفين", "MSG:ask")])
+    rows.append([("🏠 الرئيسية", "home")])
+    await safe_edit(q.message, f"❓ <b>الأسئلة الشائعة</b> ({len(items)})", kb(*rows))
+
+
+async def _suggest_faq(msg, context, text) -> bool:
+    """إن وُجد سؤال شائع قريب يُعرض على الطالب قبل الإرسال. يعيد True إن عُرض."""
+    hits = await content.faq_match(text)
+    if not hits:
+        return False
+    items = await content.faq()
+    rows = [[(f"💡 {items[i]['q'][:55]}", f"FAQ:v:{i}")] for i in hits]
+    rows.append([("📨 لا، أرسل رسالتي للمشرفين", "FT:mf")])
+    rows.append([("🏠 الرئيسية", "home")])
+    await msg.reply_text("🔎 <b>قد تجد جوابك هنا مباشرة:</b>", reply_markup=kb(*rows))
+    return True
+
+
+# ────────────────────────────────────────────────────────────────
+#  مراسلة المشرفين (تذاكر بحالة + ردود جاهزة)
 # ────────────────────────────────────────────────────────────────
 
 async def contact(update: Update, context, args):
@@ -439,39 +484,78 @@ async def contact(update: Update, context, args):
         return await safe_edit(q.message, f"💬 <b>اقتراح درس</b>{where}\n\nاكتب ما تحتاجه (اسم الدرس، الأستاذ، أي تفاصيل):",
                                kb([("❌ إلغاء", "home")]))
     set_await(context, "contact", kind="msg")
+    has_faq = bool(await content.faq())
     await safe_edit(q.message,
                     "💬 <b>راسل المشرفين</b>\n\nاكتب رسالتك الآن (نص، صورة، ملف أو تسجيل صوتي)، "
-                    "وسيصلك الرد هنا بإذن الله.", kb([("❌ إلغاء", "home")]))
+                    "وسيصلك الرد هنا بإذن الله.",
+                    kb([("❓ تصفّح الأسئلة الشائعة أولاً", "FAQ:0")] if has_faq else None,
+                       [("❌ إلغاء", "home")]))
 
 
 @on_await("contact", any_type=True)
 async def contact_input(update: Update, context, state):
-    await forward_to_admins(update, context, kind=state.get("kind", "msg"), nid=state.get("nid"))
-
-
-async def forward_to_admins(update: Update, context, kind="msg", nid=None):
-    user = update.effective_user
     msg = update.effective_message
+    kind = state.get("kind", "msg")
+    if kind == "msg" and msg.text:
+        context.user_data["free"] = {"text": msg.text[:500], "mid": msg.message_id, "kind": kind}
+        if await _suggest_faq(msg, context, msg.text):
+            return
+        context.user_data.pop("free", None)
+    await send_ticket(context, update.effective_user, msg.chat_id, msg.message_id, kind, state.get("nid"))
+
+
+def ticket_kb(h: int, canned: list[str]):
+    rows = [[(f"💬 {t[:28]}", f"CR:{h}:{i}")] for i, t in enumerate(canned[:6])]
+    rows.append([("✅ عولجت (بدون رد)", f"CR:{h}:done")])
+    return kb(*rows)
+
+
+async def send_ticket(context, user, from_chat: int, mid: int, kind="msg", nid=None, preview=""):
+    """ينسخ رسالة الطالب لمجموعة المشرفين مع رأس فيه أزرار الردود الجاهزة."""
     await catalog.load()
     prof = await users.profile(user.id)
-    where = catalog.path_text(prof.get("spec") or prof.get("year")) if catalog.node(prof.get("spec") or prof.get("year")) else "—"
+    node = prof.get("spec") or prof.get("year")
+    where = catalog.path_text(node) if catalog.node(node) else "—"
     title = {"msg": "📩 رسالة جديدة", "sug": "💡 اقتراح درس"}.get(kind, "📩 رسالة")
     uname = f" @{esc(user.username)}" if user.username else ""
-    header = (f"{title}\n\n👤 <b>{esc(user.full_name)}</b>{uname}\n🆔 <code>{user.id}</code>\n🎓 {esc(where)}")
+    header = f"{title}\n\n👤 <b>{esc(user.full_name)}</b>{uname}\n🆔 <code>{user.id}</code>\n🎓 {esc(where)}"
     if nid and catalog.node(nid):
         header += f"\n📚 المادة: {esc(catalog.path_text(nid))}"
-    header += "\n\n↩️ اعمل Reply على الرسالة للرد على الطالب"
+    header += "\n\n↩️ Reply على الرسالة للرد، أو اختر رداً جاهزاً"
     try:
+        canned = await content.canned()
         h = await context.bot.send_message(config.ADMIN_CHAT_ID, header)
-        c = await context.bot.copy_message(config.ADMIN_CHAT_ID, msg.chat_id, msg.message_id,
+        await h.edit_reply_markup(ticket_kb(h.message_id, canned))
+        c = await context.bot.copy_message(config.ADMIN_CHAT_ID, from_chat, mid,
                                            reply_to_message_id=h.message_id)
         await content.map_message(h.message_id, user.id, h.message_id)
         await content.map_message(c.message_id, user.id, h.message_id)
-        await msg.reply_text("✅ وصلت رسالتك للمشرفين، وسيصلك الرد هنا بإذن الله 🌿",
-                             reply_markup=kb([("🏠 الرئيسية", "home")]))
+        await content.ticket_open(h.message_id, user.id, header, preview or title)
+        await context.bot.send_message(user.id, "✅ وصلت رسالتك للمشرفين، وسيصلك الرد هنا بإذن الله 🌿",
+                                       reply_markup=kb([("🏠 الرئيسية", "home")]))
     except Exception:
-        log.exception("forward failed")
-        await msg.reply_text("⚠️ تعذّر إرسال رسالتك الآن، حاول بعد قليل.")
+        log.exception("ticket failed")
+        await context.bot.send_message(user.id, "⚠️ تعذّر إرسال رسالتك الآن، حاول بعد قليل.")
+
+
+async def forward_to_admins(update: Update, context, kind="msg", nid=None):
+    msg = update.effective_message
+    await send_ticket(context, update.effective_user, msg.chat_id, msg.message_id, kind, nid,
+                      preview=(msg.text or msg.caption or "📎 مرفق")[:80])
+
+
+async def close_ticket_header(bot, h: int, by: str, how: str):
+    """يغلق التذكرة ويحدّث رأسها في المجموعة."""
+    t = await content.ticket_close(h)
+    if not t:
+        return False
+    html = t.get("html", "").replace("\n\n↩️ Reply على الرسالة للرد، أو اختر رداً جاهزاً", "")
+    try:
+        await bot.edit_message_text(f"{html}\n\n✅ <b>{esc(how)}</b> — {esc(by)}",
+                                    chat_id=config.ADMIN_CHAT_ID, message_id=h)
+    except Exception:
+        pass
+    return True
 
 
 # ────────────────────────────────────────────────────────────────
@@ -498,10 +582,19 @@ async def free_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def free_choice(update: Update, context, args):
     q = update.callback_query
-    f = context.user_data.pop("free", None)
+    choice = args[0]
+    f = context.user_data.get("free")
     if not f:
         return await q.answer("انتهت صلاحية هذا الخيار — أعد كتابة رسالتك.", show_alert=True)
-    choice = args[0]
+    if choice == "m":
+        if await _suggest_faq(q.message, context, f["text"]):
+            try:
+                await q.message.delete()
+            except Exception:
+                pass
+            return
+        choice = "mf"
+    context.user_data.pop("free", None)
     try:
         await q.message.delete()
     except Exception:
@@ -511,26 +604,9 @@ async def free_choice(update: Update, context, args):
     if choice == "ai":
         from .ai import answer_question
         return await answer_question(update, context, f["text"])
-    if choice == "m":
-        user = update.effective_user
-        await catalog.load()
-        prof = await users.profile(user.id)
-        node = prof.get("spec") or prof.get("year")
-        where = catalog.path_text(node) if catalog.node(node) else "—"
-        uname = f" @{esc(user.username)}" if user.username else ""
-        header = (f"📩 رسالة جديدة\n\n👤 <b>{esc(user.full_name)}</b>{uname}\n🆔 <code>{user.id}</code>\n"
-                  f"🎓 {esc(where)}\n\n↩️ اعمل Reply على الرسالة للرد على الطالب")
-        try:
-            h = await context.bot.send_message(config.ADMIN_CHAT_ID, header)
-            c = await context.bot.copy_message(config.ADMIN_CHAT_ID, user.id, f["mid"],
-                                               reply_to_message_id=h.message_id)
-            await content.map_message(h.message_id, user.id, h.message_id)
-            await content.map_message(c.message_id, user.id, h.message_id)
-            await context.bot.send_message(user.id, "✅ وصلت رسالتك للمشرفين، وسيصلك الرد هنا بإذن الله 🌿",
-                                           reply_markup=kb([("🏠 الرئيسية", "home")]))
-        except Exception:
-            log.exception("forward failed")
-            await context.bot.send_message(user.id, "⚠️ تعذّر الإرسال، حاول لاحقاً.")
+    if choice == "mf":
+        await send_ticket(context, update.effective_user, update.effective_user.id, f["mid"],
+                          f.get("kind", "msg"), preview=f["text"])
 
 
 # ────────────────────────────────────────────────────────────────
@@ -549,6 +625,8 @@ async def admin_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(sid, "📩 <b>رد من المشرفين:</b>")
         await context.bot.copy_message(sid, msg.chat_id, msg.message_id)
         await content.map_message(msg.message_id, sid, m.get("h"))
+        if m.get("h"):
+            await close_ticket_header(context.bot, m["h"], update.effective_user.full_name or "", "رُدّ عليها")
         try:
             await msg.set_reaction("👍")
         except Exception:
@@ -559,6 +637,33 @@ async def admin_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         log.exception("admin reply failed")
         await msg.reply_text(f"⚠️ تعذّر إرسال الرد: {esc(str(e)[:200])}")
+
+
+async def canned_reply(update: Update, context, args):
+    """CR:<header_id>:<رقم الرد|done> — يُضغط في مجموعة المشرفين."""
+    from ..common import is_admin
+    q = update.callback_query
+    if not await is_admin(update.effective_user.id, context.bot):
+        return await q.answer("للمشرفين فقط", show_alert=True)
+    h = int(args[0])
+    t = await content.ticket_get(h)
+    m = await content.lookup_message(h)
+    sid = (t or {}).get("s") or (m or {}).get("s")
+    who = update.effective_user.full_name or ""
+    if args[1] == "done":
+        await close_ticket_header(context.bot, h, who, "عولجت")
+        return await q.answer("✅ أُغلقت")
+    canned = await content.canned()
+    i = int(args[1])
+    if not sid or not 0 <= i < len(canned):
+        return await q.answer("غير متاح", show_alert=True)
+    try:
+        await context.bot.send_message(sid, f"📩 <b>رد من المشرفين:</b>\n\n{esc(canned[i])}")
+    except Forbidden:
+        await users.remove_users([sid])
+        return await q.answer("الطالب أوقف البوت", show_alert=True)
+    await close_ticket_header(context.bot, h, who, f"رُدّ عليها: «{canned[i][:30]}»")
+    await q.answer("✅ أُرسل الرد")
 
 
 # ────────────────────────────────────────────────────────────────
@@ -617,5 +722,5 @@ async def timetable_view(update: Update, context, args):
 ROUTES = {
     "home": home, "TT": timetable_view, "H": help_view, "noop": noop, "ON": onboard, "PF": profile_view,
     "NT": notes_view, "C": calendar_view, "T": terms_view, "POLL": poll_vote,
-    "MSG": contact, "FT": free_choice,
+    "MSG": contact, "FT": free_choice, "FAQ": faq_view, "CR": canned_reply,
 }

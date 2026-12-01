@@ -149,7 +149,7 @@ def errors_reported(fake, start=0):
             and "خطأ في البوت" in (p.get("text") or "")]
 
 
-async def crawl(app, fake, uid, start_data, skip=(), limit=700):
+async def crawl(app, fake, uid, start_data, skip=(), limit=1500):
     """يضغط كل زر يمكن الوصول إليه (بحث بالعرض) ويتأكد من عدم وقوع أخطاء."""
     seen, queue, clicks = set(), list(start_data), 0
     while queue and clicks < limit:
@@ -158,6 +158,8 @@ async def crawl(app, fake, uid, start_data, skip=(), limit=700):
             continue
         if data.startswith("DH:") and sum(int(x) for x in data.split(":")[1:4]) > 1:
             continue  # عداد التسبيح: يكفي اختبار أول ضغطة
+        if data.startswith("AZR:") and len(data.split(":")) > 3 and int(data.split(":")[3]) > 1:
+            continue  # عداد الأذكار: نكتفي بأول ضغطة لكل ذكر
         seen.add(data)
         before = len(fake.calls)
         await click(app, uid, data)
@@ -289,7 +291,7 @@ async def main():
     CRAWLER = 555
     await users.set_profile(CRAWLER, year=prof["year"], spec=prof["spec"], onboarded=1)
     clicks, seen = await crawl(app, fake, CRAWLER, ["home"], skip=("A:",))
-    check(clicks > 60 and clicks < 700, f"ضُغط {clicks} زراً دون أخطاء")
+    check(clicks > 60 and clicks < 1500, f"ضُغط {clicks} زراً دون أخطاء")
     probs = validate_calls(fake)
     check(not probs, "كل الرسائل HTML صالح وكل الأزرار ضمن 64 بايت" + (f" — {probs[:3]}" if probs else ""))
 

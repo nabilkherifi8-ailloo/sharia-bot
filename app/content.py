@@ -56,8 +56,10 @@ cal_doc = Doc("calendar", lambda: {
 })
 poll_doc = Doc("poll", lambda: {"active": False})
 tt_doc = Doc("timetable", dict)   # {node_id: [حصص]}
+faq_doc = Doc("faq", list)        # [{"q", "a"}]
+canned_doc = Doc("canned", list)  # [نص]
 
-ALL_DOCS = [quiz_doc, terms_doc, cal_doc, poll_doc, tt_doc]
+ALL_DOCS = [quiz_doc, terms_doc, cal_doc, poll_doc, tt_doc, faq_doc, canned_doc]
 
 
 # ────────────────────────────────────────────────────────────────
@@ -433,6 +435,216 @@ async def lookup_message(admin_msg_id: int):
             return None
 
 
+# ────────────────────────────────────────────────────────────────
+#  الأسئلة الشائعة
+# ────────────────────────────────────────────────────────────────
+
+_STOP = {"ما", "ماذا", "هل", "كيف", "متى", "اين", "من", "في", "على", "الى", "عن", "لي", "او",
+         "ان", "هو", "هي", "هذا", "هذه", "التي", "الذي", "كم", "لماذا", "مع", "يا", "اريد", "ممكن"}
+
+
+def _words(s: str) -> set:
+    from .ui import normalize_ar
+    stop = {normalize_ar(w) for w in _STOP}
+    out = set()
+    for w in normalize_ar(s).split():
+        if w in stop:
+            continue
+        if w.startswith("ال") and len(w) > 4:
+            w = w[2:]
+        for suf in ("ات", "ون", "ين"):
+            if w.endswith(suf) and len(w) > 5:
+                w = w[:-2]
+                break
+        if len(w) >= 3:
+            out.add(w)
+    return out
+
+
+async def faq() -> list[dict]:
+    return await faq_doc.get()
+
+
+async def faq_add_many(pairs: list[tuple[str, str]]):
+    f = await faq_doc.get()
+    async with faq_doc.lock:
+        f.extend({"q": q, "a": a} for q, a in pairs)
+        await faq_doc.save()
+
+
+async def faq_delete(i: int):
+    f = await faq_doc.get()
+    async with faq_doc.lock:
+        if 0 <= i < len(f):
+            f.pop(i)
+            await faq_doc.save()
+
+
+async def faq_match(text: str, limit=3) -> list[int]:
+    """أقرب الأسئلة الشائعة لنص الطالب (تطابق الكلمات بعد التطبيع)."""
+    tw = _words(text)
+    if not tw:
+        return []
+    scored = []
+    for i, item in enumerate(await faq_doc.get()):
+        qw = _words(item["q"])
+        if not qw:
+            continue
+        common = len(tw & qw)
+        score = common / len(qw)
+        if common >= 2 or (common == 1 and len(qw) <= 2):
+            if score >= 0.4:
+                scored.append((score, common, i))
+    scored.sort(reverse=True)
+    return [i for _, _, i in scored[:limit]]
+
+
+# ────────────────────────────────────────────────────────────────
+#  الردود الجاهزة وحالة رسائل الطلاب (التذاكر)
+# ────────────────────────────────────────────────────────────────
+
+async def canned() -> list[str]:
+    return await canned_doc.get()
+
+
+async def canned_add(texts: list[str]):
+    c = await canned_doc.get()
+    async with canned_doc.lock:
+        c.extend(texts)
+        await canned_doc.save()
+
+
+async def canned_delete(i: int):
+    c = await canned_doc.get()
+    async with canned_doc.lock:
+        if 0 <= i < len(c):
+            c.pop(i)
+            await canned_doc.save()
+
+
+def K_TICKETS(): return store.k("tickets")
+def K_TICKET(h): return store.k("ticket", h)
+
+
+async def ticket_open(header_id: int, student_id: int, header_html: str, preview: str):
+    import time as _t
+    await store.pipe([
+        ["ZADD", K_TICKETS(), int(_t.time()), header_id],
+        ["SET", K_TICKET(header_id), json.dumps({"s": student_id, "html": header_html, "p": preview[:80]},
+                                                ensure_ascii=False), "EX", 60 * 86400],
+    ])
+
+
+async def ticket_get(header_id: int):
+    return await store.get_json(K_TICKET(header_id))
+
+
+async def ticket_close(header_id: int) -> dict | None:
+    """يعيد بيانات التذكرة إن كانت مفتوحة وأُغلقت الآن."""
+    removed = await store.raw("ZREM", K_TICKETS(), header_id)
+    if not removed:
+        return None
+    return await ticket_get(header_id)
+
+
+async def tickets_open(limit=30) -> list[tuple[int, int]]:
+    res = await store.raw("ZRANGE", K_TICKETS(), 0, limit - 1, "WITHSCORES") or []
+    from .storage import pairs_of
+    return [(int(m), int(float(s))) for m, s in pairs_of(res)]
+
+
+# ────────────────────────────────────────────────────────────────
+#  الإعلانات المجدولة
+# ────────────────────────────────────────────────────────────────
+
+def K_SCHED(): return store.k("sched")
+
+
+_sched_next = {"ts": None, "checked": 0.0}
+
+
+async def sched_next_due() -> int | None:
+    """موعد أقرب إعلان مجدول، من الذاكرة (يُحدَّث عند أي تغيير، أو كل 30 دقيقة)
+    — حتى لا نسأل Upstash كل دقيقة بلا داعٍ."""
+    import time as _t
+    if _sched_next["checked"] and _t.time() - _sched_next["checked"] < 1800:
+        return _sched_next["ts"]
+    from .storage import pairs_of
+    res = await store.raw("ZRANGE", K_SCHED(), 0, 0, "WITHSCORES") or []
+    p = pairs_of(res)
+    _sched_next.update(ts=int(float(p[0][1])) if p else None, checked=_t.time())
+    return _sched_next["ts"]
+
+
+def _sched_invalidate():
+    _sched_next.update(ts=None, checked=0.0)
+
+
+async def sched_add(ts: int, item: dict):
+    await store.raw("ZADD", K_SCHED(), ts, json.dumps(item, ensure_ascii=False))
+    _sched_invalidate()
+
+
+async def sched_list() -> list[tuple[int, dict, str]]:
+    res = await store.raw("ZRANGE", K_SCHED(), 0, 49, "WITHSCORES") or []
+    from .storage import pairs_of
+    return [(int(float(s)), json.loads(m), m) for m, s in pairs_of(res)]
+
+
+async def sched_pop_due(now: int) -> list[dict]:
+    """يسحب الإعلانات المستحقة (ZREM ذرّي: لا تُرسل مرتين حتى مع نسختين)."""
+    nxt = await sched_next_due()
+    if nxt is None or nxt > now:
+        return []
+    out = []
+    for raw in await store.raw("ZRANGEBYSCORE", K_SCHED(), "-inf", now, "LIMIT", 0, 20) or []:
+        if await store.raw("ZREM", K_SCHED(), raw):
+            out.append(json.loads(raw))
+    _sched_invalidate()
+    return out
+
+
+async def sched_cancel(raw: str) -> bool:
+    _sched_invalidate()
+    return bool(await store.raw("ZREM", K_SCHED(), raw))
+
+
+def parse_when(s: str):
+    """يقبل: 18:30 (اليوم أو غداً إن مضى) · غدا 18:30 · 2026-12-05 18:30 · 05/12 18:30 · 05/12/2026 18:30"""
+    import re as _re
+    from datetime import timedelta
+    s = " ".join(s.strip().split())
+    now = datetime.now(config.TZ)
+    m = _re.fullmatch(r"(?:(غدا|غداً|بكرة)\s+)?(\d{1,2})[:h\.](\d{2})", s)
+    if m:
+        h, mi = int(m.group(2)), int(m.group(3))
+        if h > 23 or mi > 59:
+            return None
+        t = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+        if m.group(1):
+            t += timedelta(days=1)
+        elif t <= now:
+            t += timedelta(days=1)
+        return t
+    m = _re.fullmatch(r"(\S+)\s+(\d{1,2})[:h\.](\d{2})", s)
+    if not m:
+        return None
+    d = None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d/%m", "%d-%m"):
+        try:
+            d = datetime.strptime(m.group(1), fmt)
+            if "%Y" not in fmt:
+                d = d.replace(year=now.year)
+            break
+        except ValueError:
+            pass
+    if not d or int(m.group(2)) > 23 or int(m.group(3)) > 59:
+        return None
+    t = d.replace(hour=int(m.group(2)), minute=int(m.group(3)), tzinfo=config.TZ)
+    return t
+
+
 def reset_caches():
     for d in ALL_DOCS:
         d.reset()
+    _sched_invalidate()

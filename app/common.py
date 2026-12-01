@@ -45,6 +45,15 @@ async def is_admin(uid: int, bot=None) -> bool:
     return ok
 
 
+async def role_of(uid: int, bot=None) -> str | None:
+    """owner / admin / content / None."""
+    if is_owner(uid):
+        return "owner"
+    if not await is_admin(uid, bot):
+        return None
+    return (await users.roles()).get(uid, "admin")
+
+
 def clear_member_cache():
     _member_cache.clear()
 
@@ -127,6 +136,10 @@ async def home_view(uid: int):
     if today_lect:
         lines.append(f"📅 محاضرات اليوم: <b>{len(today_lect)}</b> — أولها {today_lect[0]['start']}")
 
+    qr = users.quran_status(prof)
+    if qr["goal"] and not qr["done_today"]:
+        lines.append(f"📖 وردك اليوم: {qr['goal']} صفحة — لم تسجّله بعد")
+
     lines.append(f"📚 إجمالي الدروس: {catalog.count_lessons()}")
 
     rows = []
@@ -140,11 +153,11 @@ async def home_view(uid: int):
         [("📝 الاختبارات", "Q:menu"), ("🏆 الترتيب", "P:board:w")],
         [("🤖 المساعد الذكي", "AI:start")],
         [("🕌 مواقيت الصلاة", "PR:show"), ("📿 الأذكار", "AZ:menu")],
-        [("📖 آية اليوم", "AY"), ("🤲 دعاء اليوم", "DU")],
+        [("📖 وردي من القرآن", "QR:show"), ("🤲 آية ودعاء اليوم", "AY")],
         [("📅 جدول المحاضرات", "TT:t"), ("🗓️ التقويم", "C:home")],
         [("🗒️ ملاحظاتي", "NT:0"), ("📚 القاموس", "T:0")],
         [("⚙️ ملفي وإعداداتي", "PF:show"), ("💬 راسل المشرفين", "MSG:ask")],
-        [("❓ مساعدة", "H")],
+        [("❓ مساعدة والأسئلة الشائعة", "H")],
     ]
     return "\n".join(l for l in lines if l is not None), kb(*rows)
 
