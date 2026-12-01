@@ -125,12 +125,6 @@ async def home_view(uid: int):
         when = "اليوم" if e["days"] == 0 else ("غداً" if e["days"] == 1 else f"بعد {e['days']} يوماً")
         lines.append(f"⏳ أقرب امتحان: <b>{esc(e['title'])}</b> — {when}")
 
-    due, _ = await users.review_counts(uid)
-    if due:
-        lines.append(f"🔁 لديك <b>{due}</b> سؤالاً للمراجعة")
-    streak = users.current_streak(prof)
-    if streak and prof.get("streak_day") != users.today():
-        lines.append(f"🔥 سلسلتك <b>{streak}</b> يوماً — أجب عن سؤال اليوم لتحافظ عليها")
     _, tt = await content.timetable_for([prof.get("spec"), prof.get("year")])
     today_lect = [e for e in tt if e["day"] == content.today_index()]
     if today_lect:
@@ -149,15 +143,13 @@ async def home_view(uid: int):
         rows.append([("📚 الدروس", "N:root"), ("🎓 حدّد سنتك", "ON:start")])
     rows += [
         [("🔍 بحث", "S:ask"), ("🆕 الجديد", "NEW:0")],
-        [("⭐ المفضلة", "FAV:0"), ("🕘 آخر ما فتحت", "REC:0")],
-        [("📝 الاختبارات", "Q:menu"), ("🏆 الترتيب", "P:board:w")],
+        [("🧾 حفظ المتون", "MT:0"), ("⚖️ حاسبة المواريث", "MW:start")],
         [("🤖 المساعد الذكي", "AI:start")],
         [("🕌 مواقيت الصلاة", "PR:show"), ("📿 الأذكار", "AZ:menu")],
         [("📖 وردي من القرآن", "QR:show"), ("🤲 آية ودعاء اليوم", "AY")],
         [("📅 جدول المحاضرات", "TT:t"), ("🗓️ التقويم", "C:home")],
-        [("🗒️ ملاحظاتي", "NT:0"), ("📚 القاموس", "T:0")],
-        [("⚙️ ملفي وإعداداتي", "PF:show"), ("💬 راسل المشرفين", "MSG:ask")],
-        [("❓ مساعدة والأسئلة الشائعة", "H")],
+        [("🗒️ ملاحظاتي", "NT:0"), ("⚙️ ملفي وإعداداتي", "PF:show")],
+        [("💬 راسل المشرفين", "MSG:ask"), ("❓ المساعدة", "H")],
     ]
     return "\n".join(l for l in lines if l is not None), kb(*rows)
 

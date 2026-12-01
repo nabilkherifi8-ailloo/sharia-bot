@@ -160,6 +160,11 @@ async def crawl(app, fake, uid, start_data, skip=(), limit=1500):
             continue  # عداد التسبيح: يكفي اختبار أول ضغطة
         if data.startswith("AZR:") and len(data.split(":")) > 3 and int(data.split(":")[3]) > 1:
             continue  # عداد الأذكار: نكتفي بأول ضغطة لكل ذكر
+        parts = data.split(":")
+        if parts[0] == "MT" and len(parts) > 3 and parts[1] in ("l", "q", "g") \
+                and parts[-2 if parts[1] != "l" else -1].isdigit() \
+                and int(parts[-2 if parts[1] != "l" else -1]) > 12:
+            continue  # المتون: نكتفي بأول المقاطع
         seen.add(data)
         before = len(fake.calls)
         await click(app, uid, data)
@@ -256,12 +261,12 @@ async def main():
     url_les = next(l for l in catalog.all_lessons() if l.get("url"))
     check(url_les["cat"] == "imtihan", "الرابط وتصنيف الامتحان محفوظان")
     check(await store.sismember(users.K_LIKES(les_b["id"]), STUDENT2), "الإعجاب القديم انتقل للدرس الصحيح")
-    check(await users.points_of(STUDENT) == 30, "النقاط انتقلت")
+    check(await store.zscore(users.K_POINTS(), STUDENT) == 30, "النقاط القديمة انتقلت (محفوظة)")
     prof = await users.profile(STUDENT)
     check(catalog.node(prof.get("year", "")) is not None, "سنة الطالب رُبطت بعقدة الكتالوج")
     check(catalog.node(prof.get("spec", "")) is not None, "تخصص الطالب رُبط")
     check(len(await users.notes(STUDENT)) == 1, "الملاحظات انتقلت")
-    qs = await content.quiz_items()
+    qs = (await content.quiz_doc.get())["items"]
     check(len(qs) == 2 and all("أركان الصلاة" not in q["q"] for q in qs), "أسئلة الكويز الخاطئة صُحّحت")
     check((await content.lookup_message(777))["s"] == STUDENT, "ربط رسائل المشرفين انتقل")
     check(await migrate_again_is_noop(), "الترحيل لا يتكرر")
@@ -308,9 +313,8 @@ async def main():
     await click(app, STUDENT, f"L:{lid}")
     check(any(a == "sendDocument" for a, _ in fake.calls), "فتح الدرس يرسل الملف")
     check((await users.downloads()).get(lid) == dl0 + 1, "عُدّ التحميل")
-    check(lid in await users.recent(STUDENT), "أضيف لآخر ما فتح")
-    await click(app, STUDENT, f"FV:{lid}")
-    check(lid in await users.favs(STUDENT), "أضيف للمفضلة")
+    doc = next(p for a, p in fake.calls if a == "sendDocument")
+    check(not any(d.startswith(("FV:", "Q:")) for d in buttons_of(doc)), "لا زر مفضلة ولا اختبار تحت الدرس")
     s0 = await users.lesson_social(STUDENT, lid)
     await click(app, STUDENT, f"LK:{lid}")
     s = await users.lesson_social(STUDENT, lid)
@@ -342,22 +346,6 @@ async def main():
     await click(app, STUDENT, "AI:start")
     await send(app, STUDENT, "ما حكم المسح على الخفين؟")
     check(any("غير مفعّل" in (p.get("text") or "") for p in fake.sent_to(STUDENT)), "رسالة واضحة عند غياب المفتاح")
-
-    print("\n📝 الكويز")
-    fake.reset()
-    await click(app, STUDENT, "Q:start")
-    q = fake.sent_to(STUDENT)[-1]
-    answers = [d for d in buttons_of(q) if d.startswith("Q:a:")]
-    check(len(answers) >= 2, "السؤال يعرض الخيارات")
-    before = await users.points_of(STUDENT)
-    qid = int(answers[0].split(":")[2])
-    item = await content.quiz_get(qid)
-    right = next(d for d in answers if int(d.split(":")[3]) == item["answer"])
-    await click(app, STUDENT, right)
-    after = await users.points_of(STUDENT)
-    check(after == before + item["points"], "الإجابة الصحيحة تضيف النقاط")
-    await click(app, STUDENT, right)
-    check(await users.points_of(STUDENT) == after, "لا يمكن احتساب نفس الإجابة مرتين")
 
     print("\n🛠️ المشرف: رفع دروس")
     fake.reset()
@@ -409,81 +397,6 @@ async def main():
     await send(app, OWNER, "📙 سنة ثالثة\n📕 ماستر")
     names = [n["name"] for n in catalog.children("root")]
     check("📙 سنة ثالثة" in names and "📕 ماستر" in names, "أضيفت سنتان دفعة واحدة")
-
-    print("\n📝 إضافة سؤال كويز بالخطوات")
-    await click(app, OWNER, "A:qa")
-    await send(app, OWNER, "ما أول ما نزل؟")
-    await send(app, OWNER, "اقرأ\nالمدثر\nالفاتحة")
-    await click(app, OWNER, "A:qc:0")
-    await click(app, OWNER, "A:qp:3")
-    await send(app, OWNER, "حديث عائشة في البخاري")
-    fiqh = next(n for n in catalog.doc()["nodes"].values() if n["name"] == "فقه العبادات 1")
-    await click(app, OWNER, f"A:qpk:{catalog.path_nodes(fiqh['id'])[0]['id']}")
-    await click(app, OWNER, f"A:qss:{fiqh['id']}")
-    qs = await content.quiz_items()
-    check(qs[-1]["q"] == "ما أول ما نزل؟" and qs[-1]["points"] == 3 and qs[-1]["explain"]
-          and qs[-1].get("subj") == fiqh["id"], "السؤال حُفظ كاملاً ومربوطاً بالمادة")
-
-    print("\n📥 إضافة أسئلة جماعية")
-    n0 = len(await content.quiz_items())
-    await click(app, OWNER, "A:qb")
-    await click(app, OWNER, f"A:qss:{fiqh['id']}")
-    fake.reset()
-    await send(app, OWNER, "ما فرائض الوضوء عند المالكية؟\n- أربع\n+ سبع\n- عشر\n? النية والدلك والفور...\n\n"
-                           "حكم النية في الوضوء\n+ فرض\n- سنة\n* 3\n\nسؤال بلا إجابة صحيحة\n- أ\n- ب")
-    qs = await content.quiz_items()
-    check(len(qs) == n0 + 2 and qs[-1]["points"] == 3 and all(q.get("subj") == fiqh["id"] for q in qs[-2:]),
-          "أُضيف سؤالان مربوطان بالمادة")
-    check("لم يُضف" in fake.sent_to(OWNER)[-1]["text"], "السؤال الناقص رُفض مع بيان السبب")
-    await send(app, OWNER, "سؤال رابع\n+ نعم\n- لا")
-    check(len(await content.quiz_items()) == n0 + 3, "يبقى جاهزاً لدفعة أخرى")
-    await click(app, OWNER, "A:q:0")
-
-    print("\n🎯 الكويز حسب المادة والمراجعة الذكية")
-    fake.reset()
-    await click(app, STUDENT, "Q:menu")
-    check("اختبار في مادة" in json.dumps(fake.sent_to(STUDENT)[-1]["reply_markup"], ensure_ascii=False), "قائمة الاختبارات")
-    await click(app, STUDENT, "Q:subj:0")
-    check(f"Q:go:s{fiqh['id']}" in json.dumps(fake.sent_to(STUDENT)[-1]["reply_markup"]), "المادة تظهر في القائمة")
-    await click(app, STUDENT, f"Q:go:s{fiqh['id']}")
-    qmsg = fake.sent_to(STUDENT)[-1]
-    ans = [d for d in buttons_of(qmsg) if d.startswith("Q:a:")]
-    qid = int(ans[0].split(":")[2])
-    item = await content.quiz_get(qid)
-    check(item.get("subj") == fiqh["id"], "السؤال من المادة المختارة")
-    wrong = next(d for d in ans if int(d.split(":")[3]) != item["answer"])
-    wk0 = await users.weekly_points(STUDENT)
-    await click(app, STUDENT, wrong)
-    due, total = await users.review_counts(STUDENT)
-    check(total >= 1 and due == 0, "الخطأ دخل المراجعة (يستحق غداً لا الآن)")
-    await store.raw("ZADD", users.K_REVIEW(STUDENT), 0, qid)  # نجعله مستحقاً الآن
-    await send(app, STUDENT, "/start")
-    check("للمراجعة" in fake.sent_to(STUDENT)[-1]["text"], "الرئيسية تنبّه للمراجعة المستحقة")
-    await click(app, STUDENT, "Q:go:r")
-    rmsg = fake.sent_to(STUDENT)[-1]
-    rans = [d for d in buttons_of(rmsg) if d.startswith("Q:a:")]
-    check(rans and int(rans[0].split(":")[2]) == qid, "المراجعة تعرض السؤال الذي أخطأ فيه")
-    right = next(d for d in rans if int(d.split(":")[3]) == item["answer"])
-    await click(app, STUDENT, right)
-    check(await store.hget(users.K_RBOX(STUDENT), qid) == "1", "الإجابة الصحيحة رقّته للصندوق التالي (3 أيام)")
-    check(await users.weekly_points(STUDENT) == wk0 + 1, "المراجعة تعطي نقطة واحدة وتُحسب أسبوعياً")
-    for _ in range(3):
-        await users.review_right(STUDENT, qid)
-    check(await store.hget(users.K_RBOX(STUDENT), qid) is None, "بعد 4 مراجعات صحيحة يخرج من المراجعة")
-    await click(app, STUDENT, "Q:go:r")
-    check("لا أسئلة مستحقة" in fake.sent_to(STUDENT)[-1]["text"], "رسالة إتمام المراجعة")
-
-    print("\n🔥 السلسلة")
-    from datetime import timedelta as _td
-    y = (datetime.now(config.TZ).date() - _td(days=1)).isoformat()
-    await users.set_profile(STUDENT2, streak=4, streak_day=y, streak_best=4)
-    r = await users.record_answer(STUDENT2, False, 0)
-    check(r["streak"] == 5 and r["streak_up"], "إجابة اليوم بعد أمس ترفع السلسلة إلى 5")
-    r = await users.record_answer(STUDENT2, True, 2)
-    check(r["streak"] == 5 and not r["streak_up"], "إجابة ثانية في نفس اليوم لا تضاعفها")
-    old = (datetime.now(config.TZ).date() - _td(days=3)).isoformat()
-    await users.set_profile(STUDENT2, streak_day=old)
-    check(users.current_streak(await users.profile(STUDENT2)) == 0, "تنقطع السلسلة بعد غياب يومين")
 
     print("\n📅 جدول المحاضرات")
     from app.content import DAYS, today_index
@@ -559,14 +472,6 @@ async def main():
     check(str(STUDENT) in got and str(NEWBIE) in got and str(STUDENT2) not in got,
           "تذكير المحاضرات يصل لطلاب التخصص فقط")
     fake.reset()
-    await store.raw("ZADD", users.K_REVIEW(STUDENT2), 0, 1)
-    await jobs.job_review(ctx)
-    got = {str(p["chat_id"]) for a, p in fake.calls if a == "sendMessage"}
-    check(got == {str(STUDENT2)}, "تذكير المراجعة لمن لديه أسئلة مستحقة فقط")
-    fake.reset()
-    await jobs.job_weekly(ctx)
-    check(any("نتائج تحدي الأسبوع" in (p.get("text") or "") for a, p in fake.calls), "إعلان نتائج الأسبوع")
-    fake.reset()
     await jobs.job_backup(ctx)
     check(any(a == "sendDocument" and str(p["chat_id"]) == str(ADMIN_CHAT) for a, p in fake.calls), "النسخة الأسبوعية أُرسلت")
 
@@ -578,7 +483,7 @@ async def main():
     check(catalog.count_lessons() < n_les, "حُذف جزء من البيانات")
     await backup.restore(d)
     check(catalog.count_lessons() == n_les, "الاسترجاع أعاد كل الدروس")
-    check(await users.points_of(STUDENT) > 0, "الاسترجاع أعاد النقاط")
+    check(len(await users.notes(STUDENT)) >= 1, "الاسترجاع أعاد بيانات الطلاب")
 
     print("\n🕷️ زحف على أزرار المشرف")
     fake.reset()

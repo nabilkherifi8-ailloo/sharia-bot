@@ -19,7 +19,7 @@ import httpx  # noqa: E402
 from tests.fake_telegram import FakeTelegram  # noqa: E402
 from tests.test_e2e import (send, click, check, failures, seed_old, buttons_of, validate_calls,  # noqa: E402
                             errors_reported, STUDENT, STUDENT2, OWNER)
-from app import config, catalog, users, content, ai_core  # noqa: E402
+from app import config, catalog, ai_core  # noqa: E402
 from app.storage import store  # noqa: E402
 from app.handlers import post_init, ai_lesson  # noqa: E402
 import bot as bot_module  # noqa: E402
@@ -121,7 +121,6 @@ async def main():
     print("\n🎯 اختبر فهمك")
     fake.reset()
     n0 = gem.calls()
-    p0 = await users.points_of(STUDENT)
     await click(app, STUDENT, f"X:t:{lid}")
     check(gem.calls() == n0 + 1, "توليد الأسئلة بطلب واحد")
     _, body, _ = gem.requests[-1]
@@ -141,16 +140,16 @@ async def main():
         await click(app, STUDENT, next(d for d in buttons_of(fake.last_markup_msg(STUDENT)) if d.startswith("X:qn:")))
     final = fake.last_markup_msg(STUDENT)["text"]
     check("4/4" in final, f"النتيجة صحيحة: {final[:40]}")
-    check(await users.points_of(STUDENT) == p0 + 4, "نقاط المحاولة الأولى احتُسبت")
     n0 = gem.calls()
     await click(app, STUDENT, f"X:t:{lid}")
     check(gem.calls() == n0, "المحاولة الثانية من الذاكرة")
-    p1 = await users.points_of(STUDENT)
     qmsg = fake.last_markup_msg(STUDENT)
     await click(app, STUDENT, next(d for d in buttons_of(qmsg) if d.startswith("X:qa:")))
     old = next(d for d in buttons_of(qmsg) if d.startswith("X:qa:"))
+    before = len(fake.calls)
     await click(app, STUDENT, old)  # ضغطة مكررة على نفس السؤال
-    check(await users.points_of(STUDENT) == p1, "لا نقاط في المحاولة الثانية ولا احتساب مكرر")
+    check(any("انتهت صلاحية" in (p.get("text") or "") for a, p in fake.calls[before:] if a == "answerCallbackQuery"),
+          "الضغطة المكررة على نفس السؤال مرفوضة")
     await click(app, STUDENT, next(d for d in buttons_of(fake.last_markup_msg(STUDENT)) if d.startswith("X:qn:")))
     await click(app, STUDENT, next(d for d in buttons_of(fake.last_markup_msg(STUDENT)) if d.startswith("X:qx:")))
     check("النتيجة" in fake.last_markup_msg(STUDENT)["text"], "الإنهاء المبكر يعرض النتيجة")
@@ -196,44 +195,14 @@ async def main():
     check(any("ملخص الدرس" in (p.get("text") or "") for p in fake.sent_to(STUDENT2)), "والمحفوظ متاح رغم الحد")
     config.AI_DAILY_LIMIT = 25
 
-    print("\n🧠 حلّل أخطائي")
-    qs = await content.quiz_items()
-    for q in qs[:3]:
-        await users.review_wrong(STUDENT, q["id"])
-    fake.reset()
-    await click(app, STUDENT, "Q:menu")
-    check("X:an" in buttons_of(fake.sent_to(STUDENT)[-1]), "الزر يظهر في قائمة الاختبارات")
-    await click(app, STUDENT, "X:an")
-    _, body, _ = gem.requests[-1]
-    prompt = body["contents"][0]["parts"][0]["text"]
-    check(qs[0]["q"] in prompt and "الصحيح" in prompt, "الأسئلة الخاطئة وأجوبتها أُرسلت للتحليل")
-    check(any("تحليل أخطائك" in (p.get("text") or "") for p in fake.sent_to(STUDENT)), "وصل التحليل")
-
-    print("\n🛠️ المشرف: توليد أسئلة للبنك")
+    print("\n🛠️ المشرف: ذاكرة المساعد")
     fake.reset()
     await click(app, OWNER, f"A:l:{lid}")
-    check(f"A:gq:{lid}" in buttons_of(fake.sent_to(OWNER)[-1]), "زر التوليد في صفحة الدرس")
-    n_bank = len(await content.quiz_items())
-    await click(app, OWNER, f"A:gq:{lid}")
-    preview = fake.last_markup_msg(OWNER)
-    check("A:gqa" in buttons_of(preview) and "✅" in preview["text"], "معاينة الأسئلة قبل الإضافة")
-    await click(app, OWNER, "A:gqa")
-    bank = await content.quiz_items()
-    check(len(bank) == n_bank + 4 and all(q.get("subj") == les["subj"] for q in bank[-4:]),
-          "أُضيفت 4 أسئلة مربوطة بمادة الدرس")
-    await click(app, OWNER, f"A:gq:{lid}")
-    fake.reset()
-    await click(app, OWNER, "A:gqe")
-    code = next(p["text"] for a, p in fake.calls if a == "sendMessage" and "<code>" in (p.get("text") or ""))
-    check("+ فرض" in code, "صيغة التعديل جاهزة للنسخ")
-    import html as _html
-    await send(app, OWNER, _html.unescape(code.replace("<code>", "").replace("</code>", "")))
-    check(len(await content.quiz_items()) == n_bank + 8, "إرسال النص المعدَّل يضيف الأسئلة")
+    check(f"A:aic:{lid}" in buttons_of(fake.sent_to(OWNER)[-1]), "زر مسح الذاكرة في صفحة الدرس")
+    check(not any(d.startswith("A:gq") for d in buttons_of(fake.sent_to(OWNER)[-1])), "لا زر توليد للبنك")
     await click(app, OWNER, f"A:aic:{lid}")
     check(not await store.exists(ai_lesson.K_SUM(lid)) and not await store.exists(ai_lesson.K_TTS(lid)),
           "مسح ذاكرة المساعد للدرس")
-    await click(app, STUDENT, f"A:gq:{lid}")
-    check(not any("أسئلة مولّدة" in (p.get("text") or "") for p in fake.sent_to(STUDENT)), "التوليد للمشرف فقط")
 
     print("\n🔒 دون مفتاح")
     config.GEMINI_API_KEY = ""

@@ -1,16 +1,14 @@
 # ================================================================
-#  content.py — الكويز، القاموس، التقويم، الاستطلاع، سجل العمليات
+#  content.py — التقويم، الجداول، الاستطلاع، الأسئلة الشائعة، الردود، سجل العمليات
 #  مستندات صغيرة تُحفظ كـ JSON وتُخزَّن في الذاكرة.
 # ================================================================
 
 import json
 import time
 import asyncio
-import random
 from datetime import date, datetime
 
 from .storage import store
-from .content_data import DEFAULT_QUIZ
 from . import config
 
 
@@ -42,8 +40,8 @@ class Doc:
         self._v = None
 
 
-quiz_doc = Doc("quiz", lambda: {"seq": 0, "items": []})
-terms_doc = Doc("terms", dict)
+quiz_doc = Doc("quiz", lambda: {"seq": 0, "items": []})   # بيانات قديمة (الترحيل فقط)
+terms_doc = Doc("terms", dict)                             # بيانات قديمة (الترحيل فقط)
 cal_doc = Doc("calendar", lambda: {
     "sections": {
         "📌 مواعيد الامتحانات": "لم تُحدَّد المواعيد بعد.",
@@ -60,152 +58,6 @@ faq_doc = Doc("faq", list)        # [{"q", "a"}]
 canned_doc = Doc("canned", list)  # [نص]
 
 ALL_DOCS = [quiz_doc, terms_doc, cal_doc, poll_doc, tt_doc, faq_doc, canned_doc]
-
-
-# ────────────────────────────────────────────────────────────────
-#  الكويز
-# ────────────────────────────────────────────────────────────────
-
-async def quiz_items() -> list[dict]:
-    d = await quiz_doc.get()
-    if not d["items"] and not d.get("seeded"):
-        async with quiz_doc.lock:
-            for q in DEFAULT_QUIZ:
-                d["seq"] += 1
-                d["items"].append({"id": d["seq"], **q})
-            d["seeded"] = True
-            await quiz_doc.save()
-    return d["items"]
-
-
-async def quiz_get(qid: int):
-    return next((q for q in await quiz_items() if q["id"] == qid), None)
-
-
-async def quiz_random(exclude=(), subj=None, pool_filter=None):
-    items = await quiz_items()
-    pool = [q for q in items if (subj is None or q.get("subj") == subj)]
-    if pool_filter:
-        pool = [q for q in pool if pool_filter(q)]
-    fresh = [q for q in pool if q["id"] not in exclude] or pool
-    return random.choice(fresh) if fresh else None
-
-
-async def quiz_count_by_subj() -> dict:
-    out = {}
-    for q in await quiz_items():
-        if q.get("subj"):
-            out[q["subj"]] = out.get(q["subj"], 0) + 1
-    return out
-
-
-def parse_bulk_quiz(text: str) -> tuple[list[dict], list[str]]:
-    """صيغة الإضافة الجماعية — كل سؤال كتلة تفصلها سطر فارغ:
-        نص السؤال
-        - خيار خاطئ
-        + خيار صحيح
-        - خيار خاطئ
-        ? شرح اختياري
-        * 3        (النقاط، اختياري — الافتراضي 2)
-    يعيد (الأسئلة الصحيحة، الأخطاء)."""
-    import re as _re
-    blocks = _re.split(r"\n\s*\n", text.strip())
-    good, errors = [], []
-    for n, block in enumerate(blocks, 1):
-        lines = [l.strip() for l in block.strip().split("\n") if l.strip()]
-        if not lines:
-            continue
-        q, choices, answer, explain, pts = None, [], None, "", 2
-        for l in lines:
-            if l[:1] in "+-–✓✔" and len(l) > 1 and q:
-                if l[0] in "+✓✔":
-                    answer = len(choices)
-                choices.append(l[1:].strip()[:60])
-            elif l.startswith("?") or l.startswith("؟"):
-                explain = l[1:].strip()[:400]
-            elif l.startswith("*") and l[1:].strip().isdigit():
-                pts = max(1, min(10, int(l[1:].strip())))
-            elif q is None:
-                q = _re.sub(r"^\d+\s*[\.\-\)]\s*", "", l)[:300]
-            else:
-                q += " " + l
-        if not q:
-            errors.append(f"#{n}: لا يوجد نص سؤال")
-        elif not 2 <= len(choices) <= 6:
-            errors.append(f"#{n} «{q[:30]}»: يلزم 2-6 خيارات تبدأ بـ - أو +")
-        elif answer is None:
-            errors.append(f"#{n} «{q[:30]}»: لم تحدد الإجابة الصحيحة بـ +")
-        else:
-            good.append({"q": q, "choices": choices, "answer": answer, "points": pts, "explain": explain})
-    return good, errors
-
-
-async def quiz_add_many(items: list[dict]) -> int:
-    d = await quiz_doc.get()
-    async with quiz_doc.lock:
-        for q in items:
-            d["seq"] += 1
-            d["items"].append({"id": d["seq"], **q})
-        d["seeded"] = True
-        await quiz_doc.save()
-    return len(items)
-
-
-async def quiz_add(q: dict) -> int:
-    d = await quiz_doc.get()
-    async with quiz_doc.lock:
-        d["seq"] += 1
-        q = {"id": d["seq"], **q}
-        d["items"].append(q)
-        d["seeded"] = True
-        await quiz_doc.save()
-    return q["id"]
-
-
-async def quiz_update(qid: int, **fields):
-    d = await quiz_doc.get()
-    async with quiz_doc.lock:
-        for q in d["items"]:
-            if q["id"] == qid:
-                q.update(fields)
-                if fields.get("subj") is None:
-                    q.pop("subj", None)
-        await quiz_doc.save()
-
-
-async def quiz_delete(qid: int):
-    d = await quiz_doc.get()
-    async with quiz_doc.lock:
-        before = len(d["items"])
-        d["items"] = [q for q in d["items"] if q["id"] != qid]
-        d["seeded"] = True
-        await quiz_doc.save()
-        return before != len(d["items"])
-
-
-# ────────────────────────────────────────────────────────────────
-#  القاموس
-# ────────────────────────────────────────────────────────────────
-
-async def terms() -> dict:
-    return await terms_doc.get()
-
-
-async def term_set(term: str, definition: str):
-    t = await terms_doc.get()
-    async with terms_doc.lock:
-        t[term.strip()] = definition.strip()
-        await terms_doc.save()
-
-
-async def term_delete(term: str) -> bool:
-    t = await terms_doc.get()
-    async with terms_doc.lock:
-        if term in t:
-            del t[term]
-            await terms_doc.save()
-            return True
-    return False
 
 
 # ────────────────────────────────────────────────────────────────

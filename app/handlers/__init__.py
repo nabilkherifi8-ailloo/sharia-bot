@@ -16,12 +16,12 @@ from .. import config, users, catalog, migrate
 from ..storage import store
 from ..common import AWAIT_HANDLERS, get_await, clear_await, is_admin
 from ..ui import esc, kb
-from . import lessons, student, religious, quiz, ai, admin, ai_lesson
+from . import lessons, student, religious, ai, admin, ai_lesson, mutoon, mawarith
 
 log = logging.getLogger(__name__)
 
 ROUTES = {}
-for mod in (student, lessons, religious, quiz, ai, admin, ai_lesson):
+for mod in (student, lessons, religious, ai, admin, ai_lesson, mutoon, mawarith):
     ROUTES.update(mod.ROUTES)
 admin.SUBS.update(ai_lesson.ADMIN_SUBS)
 

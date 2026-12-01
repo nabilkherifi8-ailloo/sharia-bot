@@ -16,7 +16,7 @@ from .. import catalog, users, content, config, backup
 from ..storage import store
 from ..catalog import CATS, CAT_ICON, KIND_LABEL, KINDS
 from ..common import is_admin, is_owner, role_of, set_await, clear_await, on_await
-from ..ui import esc, kb, pairs, pager_row, safe_edit, progress_bar
+from ..ui import esc, kb, pager_row, safe_edit, progress_bar
 
 log = logging.getLogger(__name__)
 
@@ -40,15 +40,15 @@ def main_menu_kb(role: str, open_tickets: int = 0):
         role = "admin"
     if role == "content":
         return kb(
-            [("📚 إدارة الدروس", "A:n:root"), ("📝 الكويز", "A:q:0")],
-            [("📅 جداول المحاضرات", "A:tt"), ("📚 القاموس", "A:t:0")],
+            [("📚 إدارة الدروس", "A:n:root"), ("🧾 المتون", "A:mt")],
+            [("📅 جداول المحاضرات", "A:tt")],
             [("🗓️ التقويم والامتحانات", "A:c")],
             [("✖️ إغلاق", "A:x")])
     rows = [
-        [("📚 إدارة الدروس", "A:n:root"), ("📝 الكويز", "A:q:0")],
+        [("📚 إدارة الدروس", "A:n:root"), ("🧾 المتون", "A:mt")],
         [(f"📩 رسائل الطلاب المفتوحة ({open_tickets})", "A:tk")],
         [("📢 إعلان للطلاب", "A:b"), ("🗳️ استطلاع", "A:p")],
-        [("🗓️ التقويم والامتحانات", "A:c"), ("📚 القاموس", "A:t:0")],
+        [("🗓️ التقويم والامتحانات", "A:c")],
         [("📅 جداول المحاضرات", "A:tt"), ("❓ الأسئلة الشائعة", "A:fq:0")],
         [("💬 الردود الجاهزة", "A:cr"), ("📊 الإحصائيات", "A:s")],
         [("🗑️ سلة المحذوفات", "A:tr"), ("📜 سجل العمليات", "A:log")],
@@ -285,7 +285,7 @@ async def a_lesson(update, context, args):
         [("✏️ العنوان", f"A:lt:{lid}"), ("🏷️ التصنيف", f"A:lc:{lid}")],
         [("⬆️ أعلى", f"A:lu:{lid}"), ("⬇️ أسفل", f"A:ld:{lid}"), ("🚚 نقل", f"A:lm:{lid}")],
         [("👁️ معاينة", f"L:{lid}"), ("🗑️ حذف", f"A:lx:{lid}")],
-        [("🤖 ولّد أسئلة للبنك", f"A:gq:{lid}"), ("🧹 ذاكرة المساعد", f"A:aic:{lid}")] if les.get("file") else None,
+        [("🧹 مسح ذاكرة المساعد (الملخص والأسئلة والصوت)", f"A:aic:{lid}")] if les.get("file") else None,
         [("⬅️ رجوع", f"A:n:{les['subj']}")]))
 
 
@@ -711,219 +711,6 @@ async def a_poll_close(update, context, args):
 
 
 # ════════════════════════════════════════════════════════════════
-#  الكويز
-# ════════════════════════════════════════════════════════════════
-
-async def a_quiz(update, context, args):
-    page = int(args[0]) if args and args[0].isdigit() else 0
-    items = await content.quiz_items()
-    rows = [[(f"{i + 1}. {'📚 ' if it.get('subj') else ''}{it['q'][:42]}", f"A:qv:{it['id']}")]
-            for i, it in enumerate(items)][page * 10:(page + 1) * 10]
-    rows.append(pager_row("A:q:", page, len(items), 10))
-    rows.append([("➕ سؤال واحد", "A:qa"), ("📥 إضافة جماعية", "A:qb")])
-    rows.append([("🛠️ اللوحة", "A:home")])
-    linked = sum(1 for it in items if it.get("subj"))
-    await safe_edit(update.callback_query.message,
-                    f"📝 <b>بنك الأسئلة</b> ({len(items)})\n📚 مربوطة بمواد: {linked}  ·  🌐 عامة: {len(items) - linked}",
-                    kb(*rows))
-
-
-async def a_quiz_view(update, context, args):
-    it = await content.quiz_get(int(args[0]))
-    if not it:
-        return await update.callback_query.answer("غير موجود")
-    ch = "\n".join(f"{'✅' if i == it['answer'] else '▫️'} {esc(c)}" for i, c in enumerate(it["choices"]))
-    text = f"❓ <b>{esc(it['q'])}</b>\n\n{ch}\n\n⭐ {it.get('points', 1)} نقطة"
-    if it.get("explain"):
-        text += f"\n💡 {esc(it['explain'])}"
-    subj = catalog.node(it.get("subj"))
-    text += f"\n📚 {esc(catalog.path_text(subj['id']))}" if subj else "\n🌐 سؤال عام"
-    await safe_edit(update.callback_query.message, text,
-                    kb([("📚 تغيير المادة", f"A:qm:{it['id']}")],
-                       [("🗑️ حذف", f"A:qx:{it['id']}"), ("⬅️ رجوع", "A:q:0")]))
-
-
-async def a_quiz_delete(update, context, args):
-    await safe_edit(update.callback_query.message, "🗑️ حذف هذا السؤال نهائياً؟",
-                    kb([("✅ احذف", f"A:qxok:{args[0]}"), ("❌ تراجع", f"A:qv:{args[0]}")]))
-
-
-async def a_quiz_delete_ok(update, context, args):
-    await content.quiz_delete(int(args[0]))
-    await _audit(update, f"حذف سؤال كويز #{args[0]}")
-    await update.callback_query.answer("🗑️ حُذف")
-    await a_quiz(update, context, ["0"])
-
-
-async def a_quiz_add(update, context, args):
-    context.user_data["qd"] = {}
-    set_await(context, "a_quiz_q")
-    await safe_edit(update.callback_query.message, "📝 <b>سؤال جديد — 1/4</b>\n\nاكتب نص السؤال:",
-                    _cancel_kb("A:q:0"))
-
-
-@on_await("a_quiz_q", admin=True)
-async def a_quiz_q_input(update, context, state):
-    context.user_data["qd"] = {"q": update.message.text.strip()[:300]}
-    set_await(context, "a_quiz_c")
-    await update.message.reply_text("📝 <b>2/4</b> — اكتب الخيارات، <b>كل خيار في سطر</b> (2 إلى 6):",
-                                    reply_markup=_cancel_kb("A:q:0"))
-
-
-@on_await("a_quiz_c", admin=True)
-async def a_quiz_c_input(update, context, state):
-    ch = [l.strip()[:60] for l in update.message.text.split("\n") if l.strip()]
-    if not 2 <= len(ch) <= 6:
-        set_await(context, "a_quiz_c")
-        return await update.message.reply_text("⚠️ يلزم من 2 إلى 6 خيارات، كل خيار في سطر. أعد الكتابة:")
-    context.user_data.setdefault("qd", {})["choices"] = ch
-    await update.message.reply_text("📝 <b>3/4</b> — اضغط على <b>الإجابة الصحيحة</b>:",
-                                    reply_markup=kb(*[[(c, f"A:qc:{i}")] for i, c in enumerate(ch)]))
-
-
-async def a_quiz_correct(update, context, args):
-    qd = context.user_data.get("qd")
-    if not qd or "choices" not in qd:
-        return await update.callback_query.answer("انتهت الصلاحية")
-    qd["answer"] = int(args[0])
-    await safe_edit(update.callback_query.message, "⭐ كم نقطة لهذا السؤال؟",
-                    kb([(str(n), f"A:qp:{n}") for n in (1, 2, 3, 5)]))
-
-
-async def a_quiz_points(update, context, args):
-    qd = context.user_data.get("qd")
-    if not qd or "answer" not in qd:
-        return await update.callback_query.answer("انتهت الصلاحية")
-    qd["points"] = int(args[0])
-    set_await(context, "a_quiz_e")
-    await safe_edit(update.callback_query.message,
-                    "📝 <b>4/4</b> — اكتب <b>شرحاً أو دليلاً</b> للإجابة (يظهر للطالب بعد الإجابة)، أو تخطّ:",
-                    kb([("⏭️ تخطّ", "A:qe")]))
-
-
-@on_await("a_quiz_e", admin=True)
-async def a_quiz_e_input(update, context, state):
-    await _quiz_save(update, context, update.message.text.strip()[:400])
-
-
-async def a_quiz_skip_explain(update, context, args):
-    clear_await(context)
-    await _quiz_save(update, context, "")
-
-
-async def _quiz_save(update, context, explain):
-    qd = context.user_data.get("qd")
-    if not qd or "points" not in qd:
-        return await update.effective_message.reply_text("⚠️ انتهت الصلاحية، ابدأ من جديد.")
-    qd["explain"] = explain
-    context.user_data["qpick"] = {"mode": "single"}
-    t, k = _subject_picker("root", "single")
-    await update.effective_message.reply_text(t, reply_markup=k)
-
-
-# ── اختيار المادة لسؤال واحد / إضافة جماعية / تغيير مادة سؤال ──
-
-_PICK_TITLE = {
-    "single": "📚 <b>اربط السؤال بمادة</b> (ليظهر في «اختبار في مادة»)، أو اجعله عاماً:",
-    "bulk": "📥 <b>الإضافة الجماعية</b> — اختر المادة التي ستُربط بها الأسئلة:",
-    "move": "📚 اختر المادة الجديدة لهذا السؤال:",
-}
-
-
-def _subject_picker(nid, mode):
-    node = None if nid == "root" else catalog.node(nid)
-    rows = []
-    for k in catalog.children(nid):
-        if k["kind"] == "subj":
-            rows.append([(f"✅ {k['name']}", f"A:qss:{k['id']}")])
-        else:
-            rows.append([(f"▶️ {k['name']}", f"A:qpk:{k['id']}")])
-    rows.append([("🌐 سؤال عام (بلا مادة)", "A:qss:g")])
-    back = "A:q:0" if node is None else (f"A:qpk:{node['parent']}" if node.get("parent") else "A:qpk:root")
-    rows.append([("⬅️ رجوع", back), ("❌ إلغاء", "A:q:0")])
-    where = f"\n<i>{esc(catalog.path_text(nid))}</i>" if node else ""
-    return _PICK_TITLE.get(mode, "") + where, kb(*rows)
-
-
-async def a_quiz_pick_nav(update, context, args):
-    pick = context.user_data.get("qpick")
-    if not pick:
-        return await update.callback_query.answer("انتهت الصلاحية")
-    t, k = _subject_picker(args[0], pick["mode"])
-    await safe_edit(update.callback_query.message, t, k)
-
-
-async def a_quiz_pick_select(update, context, args):
-    pick = context.user_data.pop("qpick", None)
-    q = update.callback_query
-    if not pick:
-        return await q.answer("انتهت الصلاحية")
-    subj = None if args[0] == "g" else args[0]
-    label = esc(catalog.path_text(subj)) if subj else "🌐 عام"
-    if pick["mode"] == "single":
-        qd = context.user_data.pop("qd", None)
-        if not qd or "points" not in qd:
-            return await q.answer("انتهت الصلاحية")
-        if subj:
-            qd["subj"] = subj
-        qid = await content.quiz_add(qd)
-        await _audit(update, f"أضاف سؤال كويز: {qd['q'][:50]}")
-        return await safe_edit(q.message, f"✅ حُفظ السؤال #{qid}\n{label}",
-                               kb([("➕ سؤال آخر", "A:qa"), ("📝 بنك الأسئلة", "A:q:0")]))
-    if pick["mode"] == "move":
-        await content.quiz_update(pick["qid"], subj=subj)
-        await q.answer("✅ تم")
-        return await a_quiz_view(update, context, [str(pick["qid"])])
-    # bulk
-    set_await(context, "a_quiz_bulk", subj=subj)
-    await safe_edit(q.message,
-                    f"📥 <b>إضافة جماعية</b> ← {label}\n\n"
-                    "أرسل الأسئلة في رسالة واحدة (أو عدة رسائل). <b>كل سؤال كتلة يفصلها سطر فارغ:</b>\n\n"
-                    "<code>ما حكم الوضوء لصحة الصلاة؟\n"
-                    "- سنة\n"
-                    "+ فرض وشرط لصحتها\n"
-                    "- مستحب\n"
-                    "? لقوله تعالى: إذا قمتم إلى الصلاة...\n"
-                    "* 2\n\n"
-                    "السؤال الثاني...\n"
-                    "+ الصحيح\n"
-                    "- خطأ</code>\n\n"
-                    "• <b>+</b> قبل الإجابة الصحيحة، <b>-</b> قبل الخاطئة (2 إلى 6 خيارات)\n"
-                    "• <b>?</b> شرح اختياري  ·  <b>*</b> النقاط اختيارية (الافتراضي 2)",
-                    _cancel_kb("A:q:0"))
-
-
-async def a_quiz_bulk_start(update, context, args):
-    context.user_data["qpick"] = {"mode": "bulk"}
-    t, k = _subject_picker("root", "bulk")
-    await safe_edit(update.callback_query.message, t, k)
-
-
-async def a_quiz_move(update, context, args):
-    context.user_data["qpick"] = {"mode": "move", "qid": int(args[0])}
-    t, k = _subject_picker("root", "move")
-    await safe_edit(update.callback_query.message, t, k)
-
-
-@on_await("a_quiz_bulk", admin=True)
-async def a_quiz_bulk_input(update: Update, context, state):
-    good, errors = content.parse_bulk_quiz(update.message.text)
-    subj = state.get("subj")
-    if subj:
-        for g in good:
-            g["subj"] = subj
-    n = await content.quiz_add_many(good) if good else 0
-    if n:
-        await _audit(update, f"أضاف {n} سؤالاً دفعة واحدة")
-    set_await(context, "a_quiz_bulk", subj=subj)  # يبقى جاهزاً لرسالة أخرى
-    text = f"✅ أُضيف <b>{n}</b> سؤالاً."
-    if errors:
-        text += "\n\n⚠️ <b>لم يُضف:</b>\n" + "\n".join(esc(e) for e in errors[:15])
-    text += "\n\nيمكنك إرسال دفعة أخرى، أو اضغط إنهاء."
-    await update.message.reply_text(text, reply_markup=kb([("✅ إنهاء", "A:q:0")]))
-
-
-# ════════════════════════════════════════════════════════════════
 #  التقويم والامتحانات
 # ════════════════════════════════════════════════════════════════
 
@@ -1127,53 +914,77 @@ async def a_tt_delete(update, context, args):
 
 
 # ════════════════════════════════════════════════════════════════
-#  القاموس
+#  المتون
 # ════════════════════════════════════════════════════════════════
 
-async def a_terms(update, context, args):
-    from .student import _sorted_terms
-    page = int(args[0]) if args and args[0].isdigit() else 0
-    t = await content.terms()
-    names = _sorted_terms(t)
-    btns = [(f"🗑️ {n[:25]}", f"A:tx:{i}") for i, n in enumerate(names)][page * 16:(page + 1) * 16]
-    rows = pairs(btns, 2)
-    rows.append(pager_row("A:t:", page, len(names), 16))
-    rows.append([("➕ مصطلحات", "A:ta"), ("🛠️ اللوحة", "A:home")])
+async def a_mutoon(update, context, args):
+    from .. import mutoon
+    ms = await mutoon.all_matns()
+    rows = []
+    for m in ms:
+        if m.custom:
+            rows.append([(f"🗑️ {m.title[:40]} ({len(m.units)})", f"A:mtx:{m.id}")])
+        else:
+            rows.append([(f"📜 {m.title[:40]} ({len(m.units)}) — مدمج", "noop")])
+    rows.append([("➕ إضافة متن", "A:mta"), ("🛠️ اللوحة", "A:home")])
     await safe_edit(update.callback_query.message,
-                    f"📚 <b>القاموس</b> ({len(names)})\nاضغط على مصطلح لحذفه.", kb(*rows))
+                    "🧾 <b>المتون</b>\n\nالمتون المدمجة منقولة من المكتبة الشاملة. يمكنك إضافة أي متن آخر "
+                    "يحفظه الطلاب بلصق نصه، واضغط 🗑️ لحذف متن أضفته.", kb(*rows))
 
 
-async def a_term_add(update, context, args):
-    set_await(context, "a_term")
+async def a_mutoon_add(update, context, args):
+    set_await(context, "a_mutoon")
     await safe_edit(update.callback_query.message,
-                    "➕ اكتب المصطلحات بالصيغة:\n<code>المصطلح | التعريف</code>\n"
-                    "<i>يمكن إضافة عدة مصطلحات، كل واحد في سطر.</i>", _cancel_kb("A:t:0"))
+                    "➕ <b>متن جديد</b> — أرسل في رسالة واحدة (أو عدة رسائل إن كان طويلاً، ثم اضغط إنهاء):\n\n"
+                    "• <b>السطر الأول:</b> اسم المتن\n"
+                    "• <b>السطر الثاني (اختياري):</b> <code>المؤلف: ...</code>\n"
+                    "• ثم <b>كل بيت في سطر</b> والشطران بينهما <code>…</code> أو <code>...</code> أو <code>***</code>، "
+                    "أو كل جملة في سطر للمتون النثرية\n"
+                    "• السطر الذي يبدأ بـ <code>##</code> عنوان باب\n\n"
+                    "<i>انقل النص من مصدر موثوق كالمكتبة الشاملة، فالطلاب يحفظون منه حرفياً.</i>",
+                    _cancel_kb("A:mt"))
 
 
-@on_await("a_term", admin=True)
-async def a_term_input(update, context, state):
-    n = 0
-    for line in update.message.text.split("\n"):
-        if "|" in line:
-            term, d = [x.strip() for x in line.split("|", 1)]
-            if term and d:
-                await content.term_set(term[:60], d[:1500]); n += 1
-    if not n:
-        set_await(context, "a_term")
-        return await update.message.reply_text("⚠️ الصيغة: <code>المصطلح | التعريف</code>")
-    await _audit(update, f"أضاف {n} مصطلحاً")
-    await update.message.reply_text(f"✅ أُضيف {n} مصطلحاً.", reply_markup=kb([("📚 القاموس", "A:t:0")]))
+@on_await("a_mutoon", admin=True)
+async def a_mutoon_input(update: Update, context, state):
+    from .. import mutoon
+    lines = [l for l in update.message.text.split("\n")]
+    title = lines[0].strip()[:80]
+    rest = lines[1:]
+    author = ""
+    if rest and rest[0].strip().startswith("المؤلف"):
+        author = rest[0].split(":", 1)[-1].strip()
+        rest = rest[1:]
+    body = "\n".join(rest).strip()
+    m = mutoon.parse_text(body, {"title": title})
+    if not title or len(m.units) < 2:
+        set_await(context, "a_mutoon")
+        return await update.message.reply_text("⚠️ يلزم اسم المتن في السطر الأول، ثم سطران على الأقل من النص.")
+    mid = await mutoon.add_custom(title, body, author)
+    await _audit(update, f"أضاف متناً: {title}")
+    kind = "نظم" if m.is_nazm else "نثر"
+    await update.message.reply_text(
+        f"✅ أُضيف «<b>{esc(title)}</b>» — {len(m.units)} {'بيتاً' if m.is_nazm else 'جملة'} ({kind})"
+        + (f"، {len(m.sections)} باباً" if m.sections else ""),
+        reply_markup=kb([("👁️ معاينة", f"MT:o:{mid}"), ("🧾 المتون", "A:mt")]))
 
 
-async def a_term_delete(update, context, args):
-    from .student import _sorted_terms
-    names = _sorted_terms(await content.terms())
-    i = int(args[0])
-    if 0 <= i < len(names):
-        await content.term_delete(names[i])
-        await _audit(update, f"حذف مصطلح «{names[i]}»")
-        await update.callback_query.answer("🗑️ حُذف")
-    await a_terms(update, context, ["0"])
+async def a_mutoon_delete(update, context, args):
+    from .. import mutoon
+    m = await mutoon.get(args[0])
+    if not m or not m.custom:
+        return await update.callback_query.answer("لا يمكن حذف المتون المدمجة")
+    await safe_edit(update.callback_query.message,
+                    f"🗑️ حذف «{esc(m.title)}»؟ سيُفقد تقدّم الطلاب فيه.",
+                    kb([("✅ احذف", f"A:mtxok:{m.id}"), ("❌ تراجع", "A:mt")]))
+
+
+async def a_mutoon_delete_ok(update, context, args):
+    from .. import mutoon
+    await mutoon.delete_custom(args[0])
+    await _audit(update, f"حذف متناً {args[0]}")
+    await update.callback_query.answer("🗑️ حُذف")
+    await a_mutoon(update, context, [])
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1190,15 +1001,12 @@ async def stats_text() -> str:
                         for i, (l, n) in enumerate([t for t in top if catalog.lesson(t[0])])) or "  —"
     empty = [n for n in catalog.doc()["nodes"].values() if n["kind"] == "subj" and not n.get("items")]
     ai_today = await store.get(store.k("aistat", users.today()))
-    quiz_n = len(await content.quiz_items())
-    players = await store.zcard(users.K_POINTS())
     return (
         "📊 <b>الإحصائيات</b>\n\n"
         f"👥 الطلاب المسجّلون: <b>{len(all_u)}</b>\n"
         f"🟢 نشطون اليوم: <b>{today}</b>  ·  7 أيام: <b>{week}</b>  ·  30 يوماً: <b>{month}</b>\n\n"
         f"📚 الدروس: <b>{catalog.count_lessons()}</b>  ·  📥 التحميلات: <b>{sum(dl.values())}</b>\n"
         f"📭 مواد بلا دروس: <b>{len(empty)}</b>\n"
-        f"📝 أسئلة الكويز: <b>{quiz_n}</b>  ·  🏆 المشاركون: <b>{players}</b>\n"
         f"🤖 أسئلة المساعد اليوم: <b>{ai_today or 0}</b>\n\n"
         f"🔥 <b>الأكثر تحميلاً:</b>\n{top_txt}"
     )
@@ -1529,17 +1337,13 @@ SUBS = {
     # إعلان واستطلاع
     "b": a_broadcast, "bt": a_broadcast_target, "bgo": a_broadcast_go,
     "p": a_poll, "pn": a_poll_new, "pc": a_poll_close,
-    # الكويز
-    "q": a_quiz, "qv": a_quiz_view, "qx": a_quiz_delete, "qxok": a_quiz_delete_ok,
-    "qa": a_quiz_add, "qc": a_quiz_correct, "qp": a_quiz_points, "qe": a_quiz_skip_explain,
-    "qb": a_quiz_bulk_start, "qm": a_quiz_move, "qpk": a_quiz_pick_nav, "qss": a_quiz_pick_select,
     # جداول المحاضرات
     "tt": a_tt, "ttn": a_tt_nav, "tte": a_tt_edit, "ttx": a_tt_delete,
     # التقويم
     "c": a_cal, "cs": a_cal_section, "cd": a_cal_delete, "cn": a_cal_new,
     "ce": a_exam_new, "cey": a_exam_year, "cx": a_exam_delete,
-    # القاموس
-    "t": a_terms, "ta": a_term_add, "tx": a_term_delete,
+    # المتون
+    "mt": a_mutoon, "mta": a_mutoon_add, "mtx": a_mutoon_delete, "mtxok": a_mutoon_delete_ok,
     # أخرى
     "s": a_stats, "se": a_stats_empty, "tr": a_trash, "trr": a_trash_restore, "log": a_log,
     "bk": a_backup, "bkn": a_backup_now, "rs": a_restore, "rsok": a_restore_ok,
@@ -1557,10 +1361,10 @@ CONTENT_ALLOWED = {
     "home", "x",
     "n", "add", "ren", "up", "dn", "del", "delok", "l", "lt", "lc", "lu", "ld", "lm", "mvh", "mvx",
     "lx", "lxok", "lxq", "upl", "uc", "ud", "nt",
-    "q", "qv", "qx", "qxok", "qa", "qc", "qp", "qe", "qb", "qm", "qpk", "qss",
-    "tt", "ttn", "tte", "ttx", "t", "ta", "tx",
+    "mt", "mta", "mtx", "mtxok",
+    "tt", "ttn", "tte", "ttx",
     "c", "cs", "cd", "cn", "ce", "cey", "cx",
-    "gq", "gqa", "gqe", "aic",
+    "aic",
 }
 
 ROUTES = {"A": route}
