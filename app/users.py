@@ -1,0 +1,318 @@
+# ================================================================
+#  users.py — الطلاب: التسجيل، الملف، التفضيلات، النقاط، المفضلة
+# ================================================================
+
+import json
+import time
+import logging
+from datetime import datetime
+
+from .storage import store
+from . import config
+
+log = logging.getLogger(__name__)
+
+# الإشعارات التي يمكن للطالب إيقافها
+NOTIF_TYPES = {
+    "morning": "🌿 أذكار الصباح (07:00)",
+    "ayah": "📖 آية اليوم (08:00)",
+    "wird": "📖 ورد اليوم (10:00)",
+    "evening": "🌙 أذكار المساء (17:00)",
+    "hadith": "📜 حديث اليوم (20:00)",
+    "dua": "🤲 دعاء اليوم (21:00)",
+    "lessons": "📚 الدروس الجديدة",
+    "exams": "⏳ تذكير الامتحانات",
+}
+
+ACHIEVEMENTS = [
+    (10, "🥉 مجتهد"),
+    (25, "🥈 متفوق"),
+    (50, "🥇 نجم الشريعة"),
+    (100, "🏅 حافظ"),
+    (200, "🌟 علامة"),
+    (500, "👑 إمام"),
+]
+
+# ذاكرة مؤقتة لتقليل نداءات قاعدة البيانات
+_known_users: set[int] | None = None
+_seen_today: dict[str, set] = {}
+_admins_cache: set[int] | None = None
+
+
+def K_USERS(): return store.k("users")
+def K_USER(uid): return store.k("user", uid)
+def K_POINTS(): return store.k("points")
+def K_FAV(uid): return store.k("fav", uid)
+def K_RECENT(uid): return store.k("recent", uid)
+def K_LIKES(lid): return store.k("likes", lid)
+def K_DL(): return store.k("downloads")
+def K_NOTES(uid): return store.k("notes", uid)
+def K_ADMINS(): return store.k("admins")
+def K_DAU(day): return store.k("dau", day)
+
+
+def today() -> str:
+    return datetime.now(config.TZ).date().isoformat()
+
+
+# ────────────────────────────────────────────────────────────────
+#  التسجيل والنشاط
+# ────────────────────────────────────────────────────────────────
+
+async def all_users() -> set[int]:
+    global _known_users
+    if _known_users is None:
+        _known_users = {int(x) for x in await store.smembers(K_USERS())}
+    return set(_known_users)
+
+
+async def touch(uid: int, tg_name: str = "", private: bool = True):
+    """يُستدعى مع كل تحديث: يسجّل الطالب ونشاطه اليومي — مرة واحدة يومياً فقط."""
+    day = today()
+    seen = _seen_today.setdefault(day, set())
+    if uid in seen:
+        return
+    if len(_seen_today) > 2:
+        for d in list(_seen_today):
+            if d != day:
+                _seen_today.pop(d, None)
+    seen.add(uid)
+    users = await all_users()
+    cmds = [["SADD", K_DAU(day), uid], ["EXPIRE", K_DAU(day), 40 * 86400]]
+    if private and uid not in users:
+        _known_users.add(uid)
+        cmds += [["SADD", K_USERS(), uid],
+                 ["HSET", K_USER(uid), "joined", int(time.time())]]
+    if tg_name:
+        cmds.append(["HSET", K_USER(uid), "tg_name", tg_name[:64], "last_seen", int(time.time())])
+    try:
+        await store.pipe(cmds)
+    except Exception as e:
+        log.warning("touch failed: %s", e)
+
+
+async def remove_users(uids):
+    global _known_users
+    uids = [int(u) for u in uids]
+    if not uids:
+        return
+    await store.srem(K_USERS(), *uids)
+    if _known_users is not None:
+        _known_users -= set(uids)
+
+
+async def add_user(uid: int):
+    if uid not in await all_users():
+        _known_users.add(uid)
+        await store.sadd(K_USERS(), uid)
+
+
+async def dau(day=None) -> int:
+    return await store.scard(K_DAU(day or today()))
+
+
+async def active_in_days(days: int) -> int:
+    from datetime import timedelta
+    base = datetime.now(config.TZ).date()
+    keys = [K_DAU((base - timedelta(days=i)).isoformat()) for i in range(days)]
+    res = await store.pipe([["SMEMBERS", k] for k in keys])
+    s = set()
+    for r in res:
+        s.update(r or [])
+    return len(s)
+
+
+# ────────────────────────────────────────────────────────────────
+#  الملف الشخصي والتفضيلات
+# ────────────────────────────────────────────────────────────────
+
+async def profile(uid: int) -> dict:
+    return await store.hgetall(K_USER(uid))
+
+
+async def set_profile(uid: int, **fields):
+    await store.hset(K_USER(uid), {k: ("" if v is None else v) for k, v in fields.items()})
+
+
+def display_name(prof: dict, fallback="طالب") -> str:
+    return prof.get("name") or prof.get("tg_name") or fallback
+
+
+def muted(prof: dict) -> set:
+    try:
+        return set(json.loads(prof.get("mute") or "[]"))
+    except Exception:
+        return set()
+
+
+async def toggle_mute(uid: int, key: str) -> bool:
+    """يعيد True إن أصبح الإشعار مُفعّلاً."""
+    prof = await profile(uid)
+    m = muted(prof)
+    if key in m:
+        m.discard(key); enabled = True
+    else:
+        m.add(key); enabled = False
+    await set_profile(uid, mute=json.dumps(sorted(m)))
+    return enabled
+
+
+async def audience(notif_key: str | None = None, year_id: str | None = None) -> list[int]:
+    """قائمة المستلمين: كل الطلاب، مع استبعاد من أوقف هذا الإشعار،
+    وإن حُدّدت سنة فطلابها + من لم يحدّد سنته بعد."""
+    users = sorted(await all_users())
+    if not notif_key and not year_id:
+        return users
+    res = await store.pipe([["HGETALL", K_USER(u)] for u in users]) if users else []
+    out = []
+    for uid, raw in zip(users, res):
+        prof = _flat_to_dict(raw)
+        if notif_key and notif_key in muted(prof):
+            continue
+        if year_id and prof.get("year") and prof.get("year") != year_id:
+            continue
+        out.append(uid)
+    return out
+
+
+def _flat_to_dict(raw):
+    if isinstance(raw, dict):
+        return raw
+    raw = raw or []
+    return {raw[i]: raw[i + 1] for i in range(0, len(raw), 2)}
+
+
+async def profiles_bulk(uids) -> dict[int, dict]:
+    uids = list(uids)
+    if not uids:
+        return {}
+    res = await store.pipe([["HGETALL", K_USER(u)] for u in uids])
+    return {int(u): _flat_to_dict(r) for u, r in zip(uids, res)}
+
+
+# ────────────────────────────────────────────────────────────────
+#  النقاط والإنجازات
+# ────────────────────────────────────────────────────────────────
+
+async def add_points(uid: int, pts: int) -> tuple[int, list[str]]:
+    total = int(await store.zincrby(K_POINTS(), pts, uid))
+    prof = await profile(uid)
+    try:
+        badges = set(json.loads(prof.get("badges") or "[]"))
+    except Exception:
+        badges = set()
+    new = [b for thr, b in ACHIEVEMENTS if total >= thr and b not in badges]
+    if new:
+        badges.update(new)
+        await set_profile(uid, badges=json.dumps(sorted(badges), ensure_ascii=False))
+    return total, new
+
+
+async def points_of(uid: int) -> int:
+    return int(await store.zscore(K_POINTS(), uid) or 0)
+
+
+async def rank_of(uid: int):
+    r = await store.zrevrank(K_POINTS(), uid)
+    return None if r is None else r + 1
+
+
+async def leaderboard(n=10):
+    return await store.zrevrange_withscores(K_POINTS(), 0, n - 1)
+
+
+def badges_of(prof: dict) -> list[str]:
+    try:
+        return json.loads(prof.get("badges") or "[]")
+    except Exception:
+        return []
+
+
+# ────────────────────────────────────────────────────────────────
+#  المفضلة، آخر ما فتح، الإعجابات، التحميلات
+# ────────────────────────────────────────────────────────────────
+
+async def toggle_fav(uid, lid) -> bool:
+    if await store.sismember(K_FAV(uid), lid):
+        await store.srem(K_FAV(uid), lid); return False
+    await store.sadd(K_FAV(uid), lid); return True
+
+
+async def favs(uid) -> set:
+    return await store.smembers(K_FAV(uid))
+
+
+async def push_recent(uid, lid):
+    await store.lpush_capped(K_RECENT(uid), lid, 10, dedupe=True)
+
+
+async def recent(uid) -> list:
+    return await store.lrange(K_RECENT(uid), 0, 9)
+
+
+async def toggle_like(uid, lid) -> tuple[bool, int]:
+    if await store.sismember(K_LIKES(lid), uid):
+        res = await store.pipe([["SREM", K_LIKES(lid), uid], ["SCARD", K_LIKES(lid)]])
+        return False, int(res[1])
+    res = await store.pipe([["SADD", K_LIKES(lid), uid], ["SCARD", K_LIKES(lid)]])
+    return True, int(res[1])
+
+
+async def lesson_social(uid, lid) -> dict:
+    """حالة الدرس للطالب في نداء واحد: الإعجابات، المفضلة، التحميلات."""
+    res = await store.pipe([
+        ["SCARD", K_LIKES(lid)], ["SISMEMBER", K_LIKES(lid), uid],
+        ["SISMEMBER", K_FAV(uid), lid], ["HGET", K_DL(), lid],
+    ])
+    return {"likes": int(res[0] or 0), "liked": bool(res[1]),
+            "fav": bool(res[2]), "dl": int(res[3] or 0)}
+
+
+async def count_download(lid):
+    await store.hincrby(K_DL(), lid, 1)
+
+
+async def downloads() -> dict:
+    return {k: int(v) for k, v in (await store.hgetall(K_DL())).items()}
+
+
+# ────────────────────────────────────────────────────────────────
+#  الملاحظات
+# ────────────────────────────────────────────────────────────────
+
+async def notes(uid) -> list:
+    return await store.get_json(K_NOTES(uid), []) or []
+
+
+async def save_notes(uid, lst):
+    await store.set_json(K_NOTES(uid), lst[-100:])
+
+
+# ────────────────────────────────────────────────────────────────
+#  المشرفون
+# ────────────────────────────────────────────────────────────────
+
+async def extra_admins() -> set[int]:
+    global _admins_cache
+    if _admins_cache is None:
+        _admins_cache = {int(x) for x in await store.smembers(K_ADMINS())}
+    return set(_admins_cache)
+
+
+async def add_admin(uid: int):
+    global _admins_cache
+    await store.sadd(K_ADMINS(), uid)
+    _admins_cache = None
+
+
+async def remove_admin(uid: int):
+    global _admins_cache
+    await store.srem(K_ADMINS(), uid)
+    _admins_cache = None
+
+
+def reset_caches():
+    global _known_users, _admins_cache
+    _known_users = None
+    _admins_cache = None
+    _seen_today.clear()

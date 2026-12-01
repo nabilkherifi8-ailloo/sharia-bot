@@ -1,0 +1,3 @@
+-r requirements.txt
+redis==5.2.1  # (للاختبار على Redis حقيقي فقط)
+pyflakes==3.2.0
