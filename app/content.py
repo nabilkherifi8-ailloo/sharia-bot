@@ -55,8 +55,9 @@ cal_doc = Doc("calendar", lambda: {
     "exams": [],
 })
 poll_doc = Doc("poll", lambda: {"active": False})
+tt_doc = Doc("timetable", dict)   # {node_id: [حصص]}
 
-ALL_DOCS = [quiz_doc, terms_doc, cal_doc, poll_doc]
+ALL_DOCS = [quiz_doc, terms_doc, cal_doc, poll_doc, tt_doc]
 
 
 # ────────────────────────────────────────────────────────────────
@@ -79,11 +80,73 @@ async def quiz_get(qid: int):
     return next((q for q in await quiz_items() if q["id"] == qid), None)
 
 
-async def quiz_random(exclude=(), subj=None):
+async def quiz_random(exclude=(), subj=None, pool_filter=None):
     items = await quiz_items()
     pool = [q for q in items if (subj is None or q.get("subj") == subj)]
+    if pool_filter:
+        pool = [q for q in pool if pool_filter(q)]
     fresh = [q for q in pool if q["id"] not in exclude] or pool
     return random.choice(fresh) if fresh else None
+
+
+async def quiz_count_by_subj() -> dict:
+    out = {}
+    for q in await quiz_items():
+        if q.get("subj"):
+            out[q["subj"]] = out.get(q["subj"], 0) + 1
+    return out
+
+
+def parse_bulk_quiz(text: str) -> tuple[list[dict], list[str]]:
+    """صيغة الإضافة الجماعية — كل سؤال كتلة تفصلها سطر فارغ:
+        نص السؤال
+        - خيار خاطئ
+        + خيار صحيح
+        - خيار خاطئ
+        ? شرح اختياري
+        * 3        (النقاط، اختياري — الافتراضي 2)
+    يعيد (الأسئلة الصحيحة، الأخطاء)."""
+    import re as _re
+    blocks = _re.split(r"\n\s*\n", text.strip())
+    good, errors = [], []
+    for n, block in enumerate(blocks, 1):
+        lines = [l.strip() for l in block.strip().split("\n") if l.strip()]
+        if not lines:
+            continue
+        q, choices, answer, explain, pts = None, [], None, "", 2
+        for l in lines:
+            if l[:1] in "+-–✓✔" and len(l) > 1 and q:
+                if l[0] in "+✓✔":
+                    answer = len(choices)
+                choices.append(l[1:].strip()[:60])
+            elif l.startswith("?") or l.startswith("؟"):
+                explain = l[1:].strip()[:400]
+            elif l.startswith("*") and l[1:].strip().isdigit():
+                pts = max(1, min(10, int(l[1:].strip())))
+            elif q is None:
+                q = _re.sub(r"^\d+\s*[\.\-\)]\s*", "", l)[:300]
+            else:
+                q += " " + l
+        if not q:
+            errors.append(f"#{n}: لا يوجد نص سؤال")
+        elif not 2 <= len(choices) <= 6:
+            errors.append(f"#{n} «{q[:30]}»: يلزم 2-6 خيارات تبدأ بـ - أو +")
+        elif answer is None:
+            errors.append(f"#{n} «{q[:30]}»: لم تحدد الإجابة الصحيحة بـ +")
+        else:
+            good.append({"q": q, "choices": choices, "answer": answer, "points": pts, "explain": explain})
+    return good, errors
+
+
+async def quiz_add_many(items: list[dict]) -> int:
+    d = await quiz_doc.get()
+    async with quiz_doc.lock:
+        for q in items:
+            d["seq"] += 1
+            d["items"].append({"id": d["seq"], **q})
+        d["seeded"] = True
+        await quiz_doc.save()
+    return len(items)
 
 
 async def quiz_add(q: dict) -> int:
@@ -95,6 +158,17 @@ async def quiz_add(q: dict) -> int:
         d["seeded"] = True
         await quiz_doc.save()
     return q["id"]
+
+
+async def quiz_update(qid: int, **fields):
+    d = await quiz_doc.get()
+    async with quiz_doc.lock:
+        for q in d["items"]:
+            if q["id"] == qid:
+                q.update(fields)
+                if fields.get("subj") is None:
+                    q.pop("subj", None)
+        await quiz_doc.save()
 
 
 async def quiz_delete(qid: int):
@@ -200,6 +274,84 @@ def parse_date(s: str) -> str | None:
         except ValueError:
             pass
     return None
+
+
+# ────────────────────────────────────────────────────────────────
+#  جدول المحاضرات
+# ────────────────────────────────────────────────────────────────
+
+DAYS = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"]
+
+
+def today_index() -> int:
+    """0 = الأحد ... 6 = السبت."""
+    return (datetime.now(config.TZ).weekday() + 1) % 7
+
+
+def _day_index(word: str):
+    from .ui import normalize_ar
+    w = normalize_ar(word)
+    for i, d in enumerate(DAYS):
+        nd = normalize_ar(d)
+        if w == nd or w == nd.replace("ال", "", 1):
+            return i
+    return None
+
+
+def _parse_time(s: str):
+    import re as _re
+    m = _re.fullmatch(r"(\d{1,2})[:h\.]?(\d{2})?", s.strip())
+    if not m:
+        return None
+    h, mm = int(m.group(1)), int(m.group(2) or 0)
+    if not (0 <= h < 24 and 0 <= mm < 60):
+        return None
+    return f"{h:02d}:{mm:02d}"
+
+
+def parse_timetable(text: str) -> tuple[list[dict], list[str]]:
+    """كل سطر:  اليوم | 08:00-09:30 | المادة | القاعة | الأستاذ  (الأخيران اختياريان)."""
+    good, bad = [], []
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 3:
+            bad.append(line); continue
+        day = _day_index(parts[0])
+        times = parts[1].replace("–", "-").replace("—", "-").split("-")
+        start = _parse_time(times[0]) if times else None
+        end = _parse_time(times[1]) if len(times) > 1 else None
+        if day is None or not start or not parts[2]:
+            bad.append(line); continue
+        good.append({"day": day, "start": start, "end": end or "", "subj": parts[2][:50],
+                     "room": parts[3][:30] if len(parts) > 3 else "",
+                     "prof": parts[4][:40] if len(parts) > 4 else ""})
+    good.sort(key=lambda e: (e["day"], e["start"]))
+    return good, bad
+
+
+async def timetable_all() -> dict:
+    return await tt_doc.get()
+
+
+async def timetable_for(node_ids) -> tuple[str | None, list[dict]]:
+    """أول عقدة (تخصص ثم سنة) لها جدول."""
+    tt = await tt_doc.get()
+    for nid in node_ids:
+        if nid and tt.get(nid):
+            return nid, tt[nid]
+    return None, []
+
+
+async def timetable_set(nid: str, entries: list[dict]):
+    tt = await tt_doc.get()
+    async with tt_doc.lock:
+        if entries:
+            tt[nid] = entries
+        else:
+            tt.pop(nid, None)
+        await tt_doc.save()
 
 
 # ────────────────────────────────────────────────────────────────
