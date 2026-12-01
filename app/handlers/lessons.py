@@ -96,9 +96,11 @@ async def browse(update: Update, context: ContextTypes.DEFAULT_TYPE, args):
 
 def social_kb(les, s) -> Kb:
     lid = les["id"]
+    ai_row = [("🤖 المساعد في هذا الدرس: ملخص · أسئلة · صوت", f"X:m:{lid}")] if les.get("file") else None
     return kb(
         [(f"{'❤️' if s['liked'] else '🤍'} أفادني ({s['likes']})", f"LK:{lid}"),
          (f"{'⭐ في المفضلة' if s['fav'] else '☆ أضف للمفضلة'}", f"FV:{lid}")],
+        ai_row,
         [("📂 دروس المادة", f"N:{les['subj']}"), ("🏠 الرئيسية", "home")],
     )
 

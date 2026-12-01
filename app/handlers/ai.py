@@ -4,12 +4,11 @@
 
 import logging
 
-import httpx
 from telegram import Update
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
-from .. import config, users
+from .. import config, users, ai_core
 from ..storage import store
 from ..common import set_await, on_await, is_admin
 from ..ui import kb, md_to_html, safe_edit, send_long
@@ -36,63 +35,24 @@ SYSTEM = """أنت مساعد علمي متخصص في العلوم الشرعي
 - استعمل التنسيق البسيط فقط: **عريض** وقوائم بـ - ، واجعل الجواب في حدود 350 كلمة ما لم يُطلب التوسع."""
 
 HIST_TURNS = 6
-_http: httpx.AsyncClient | None = None
-
-
-def _client():
-    global _http
-    if _http is None:
-        _http = httpx.AsyncClient(timeout=60)
-    return _http
 
 
 async def call_gemini(history: list[dict]) -> str:
-    if not config.GEMINI_API_KEY:
-        return "⚠️ المساعد الذكي غير مفعّل بعد (يلزم ضبط GEMINI_API_KEY في Render)."
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.GEMINI_MODEL}:generateContent"
-    body = {
-        "systemInstruction": {"parts": [{"text": SYSTEM}]},
-        "contents": history,
-        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2048,
-                             "thinkingConfig": {"thinkingBudget": 0}},
-    }
-    headers = {"x-goog-api-key": config.GEMINI_API_KEY}
     try:
-        r = await _client().post(url, json=body, headers=headers)
-        data = r.json()
-        if r.status_code == 400 and "thinking" in str(data).lower():
-            body["generationConfig"].pop("thinkingConfig", None)
-            r = await _client().post(url, json=body, headers=headers)
-            data = r.json()
-    except httpx.TimeoutException:
-        return "⚠️ تأخر الرد، حاول مجدداً."
-    except Exception as e:
-        log.warning("gemini error: %s", e)
-        return "⚠️ تعذّر الاتصال بالمساعد، حاول بعد قليل."
-
-    if r.status_code == 429:
-        return "⚠️ المساعد مشغول حالياً (تجاوز الحد المجاني المؤقت). حاول بعد دقيقة."
-    cands = data.get("candidates") or []
-    if not cands:
-        reason = (data.get("promptFeedback") or {}).get("blockReason")
-        log.warning("gemini no candidates: %s", data.get("error") or data)
-        if reason:
-            return "⚠️ لم أستطع الإجابة عن هذا السؤال. أعد صياغته من فضلك."
-        return "⚠️ حدث خطأ في المساعد، حاول مجدداً."
-    c = cands[0]
-    text = "".join(p.get("text", "") for p in (c.get("content") or {}).get("parts", []))
-    if not text.strip():
-        return "⚠️ لم أستطع تكوين إجابة، أعد صياغة السؤال."
-    if c.get("finishReason") == "MAX_TOKENS":
-        text += "\n\n…(الإجابة طويلة — اطلب «أكمل» للمتابعة)"
-    return text
+        return await ai_core.generate(history, system=SYSTEM)
+    except ai_core.AIError as e:
+        return str(e)
 
 
-async def _quota_ok(uid: int, bot) -> tuple[bool, int]:
+async def _quota_ok(uid: int, bot=None) -> tuple[bool, int]:
+    """يستهلك سؤالاً من حصة الطالب اليومية (المشرفون بلا حد)."""
     if await is_admin(uid):
         return True, 0
     n = await store.incr(store.k("ai", users.today(), uid), ex=2 * 86400)
     return n <= config.AI_DAILY_LIMIT, n
+
+
+QUOTA_MSG = f"⏳ بلغت الحد اليومي للمساعد ({config.AI_DAILY_LIMIT}). يتجدد غداً بإذن الله."
 
 
 async def answer_question(update: Update, context: ContextTypes.DEFAULT_TYPE, question: str):

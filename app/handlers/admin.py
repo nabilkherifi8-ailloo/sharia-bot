@@ -263,6 +263,7 @@ async def a_lesson(update, context, args):
         [("✏️ العنوان", f"A:lt:{lid}"), ("🏷️ التصنيف", f"A:lc:{lid}")],
         [("⬆️ أعلى", f"A:lu:{lid}"), ("⬇️ أسفل", f"A:ld:{lid}"), ("🚚 نقل", f"A:lm:{lid}")],
         [("👁️ معاينة", f"L:{lid}"), ("🗑️ حذف", f"A:lx:{lid}")],
+        [("🤖 ولّد أسئلة للبنك", f"A:gq:{lid}"), ("🧹 ذاكرة المساعد", f"A:aic:{lid}")] if les.get("file") else None,
         [("⬅️ رجوع", f"A:n:{les['subj']}")]))
 
 
