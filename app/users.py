@@ -25,6 +25,7 @@ NOTIF_TYPES = {
     "timetable": "📅 محاضرات اليوم (07:15)",
     "review": "🔁 تذكير مراجعة الأخطاء (18:30)",
     "weekly": "🏆 نتائج التحدي الأسبوعي",
+    "quran": "📖 تذكير وردي من القرآن (20:30)",
 }
 
 ACHIEVEMENTS = [
@@ -51,9 +52,11 @@ def K_LIKES(lid): return store.k("likes", lid)
 def K_DL(): return store.k("downloads")
 def K_NOTES(uid): return store.k("notes", uid)
 def K_ADMINS(): return store.k("admins")
+def K_ROLES(): return store.k("roles")
 def K_DAU(day): return store.k("dau", day)
 def K_WPTS(week): return store.k("wpts", week)
 def K_REVIEW(uid): return store.k("review", uid)
+def K_ADHAN(): return store.k("adhan", "subs")
 def K_RBOX(uid): return store.k("rbox", uid)
 
 
@@ -263,6 +266,73 @@ async def weekly_points(uid, week=None) -> int:
 
 
 # ────────────────────────────────────────────────────────────────
+#  تنبيه الأذان (اشتراك اختياري)
+# ────────────────────────────────────────────────────────────────
+
+ADHAN_OFFSETS = [0, 5, 10, 15]
+adhan_dirty = True   # يُعاد بناء جدول التنبيهات عند أي تغيير
+
+
+async def set_adhan(uid: int, offset: int | None):
+    global adhan_dirty
+    if offset is None:
+        await store.pipe([["SREM", K_ADHAN(), uid], ["HSET", K_USER(uid), "adhan", ""]])
+    else:
+        await store.pipe([["SADD", K_ADHAN(), uid], ["HSET", K_USER(uid), "adhan", offset]])
+    adhan_dirty = True
+
+
+async def adhan_subs() -> set[int]:
+    return {int(x) for x in await store.smembers(K_ADHAN())}
+
+
+# ────────────────────────────────────────────────────────────────
+#  وردي من القرآن (مصحف المدينة: 604 صفحات)
+# ────────────────────────────────────────────────────────────────
+
+MUSHAF_PAGES = 604
+
+
+def quran_status(prof: dict) -> dict:
+    d = datetime.now(config.TZ).date()
+    last = prof.get("qr_last")
+    streak = int(prof.get("qr_streak") or 0)
+    if last not in (d.isoformat(), (d - timedelta(days=1)).isoformat()):
+        streak = 0
+    return {"goal": int(prof.get("qr_goal") or 0), "page": int(prof.get("qr_page") or 0),
+            "khatma": int(prof.get("qr_khatma") or 0), "total": int(prof.get("qr_total") or 0),
+            "today": int(prof.get("qr_today") or 0) if last == d.isoformat() else 0,
+            "streak": streak, "best": int(prof.get("qr_best") or 0),
+            "done_today": last == d.isoformat()}
+
+
+async def quran_log(uid: int, pages: int) -> dict:
+    """يسجّل قراءة. يعيد الحالة الجديدة + هل اكتملت ختمة."""
+    prof = await profile(uid)
+    st = quran_status(prof)
+    d = datetime.now(config.TZ).date().isoformat()
+    page = st["page"] + pages
+    khatma = st["khatma"]
+    finished = False
+    while page >= MUSHAF_PAGES:
+        page -= MUSHAF_PAGES
+        khatma += 1
+        finished = True
+    streak = st["streak"] if st["done_today"] else st["streak"] + 1
+    today_pages = st["today"] + pages
+    await set_profile(uid, qr_page=page, qr_khatma=khatma, qr_total=st["total"] + pages,
+                      qr_last=d, qr_today=today_pages, qr_streak=streak,
+                      qr_best=max(streak, st["best"]))
+    st2 = quran_status(await profile(uid))
+    st2["finished"] = finished
+    return st2
+
+
+async def mark_azkar(uid: int, which: str):
+    await set_profile(uid, **{f"azkar_{which}": today()})
+
+
+# ────────────────────────────────────────────────────────────────
 #  المراجعة الذكية (نظام لايتنر): الخطأ يعود بعد 1 ثم 3 ثم 7 ثم 16 يوماً
 # ────────────────────────────────────────────────────────────────
 
@@ -405,13 +475,32 @@ async def add_admin(uid: int):
 
 
 async def remove_admin(uid: int):
-    global _admins_cache
-    await store.srem(K_ADMINS(), uid)
+    global _admins_cache, _roles_cache
+    await store.pipe([["SREM", K_ADMINS(), uid], ["HDEL", K_ROLES(), uid]])
     _admins_cache = None
+    _roles_cache = None
+
+
+ROLES = {"admin": "🛡️ مشرف عام", "content": "📚 مشرف محتوى"}
+_roles_cache: dict | None = None
+
+
+async def roles() -> dict[int, str]:
+    global _roles_cache
+    if _roles_cache is None:
+        _roles_cache = {int(k): v for k, v in (await store.hgetall(K_ROLES())).items()}
+    return dict(_roles_cache)
+
+
+async def set_role(uid: int, role: str):
+    global _roles_cache
+    await store.hset(K_ROLES(), {uid: role})
+    _roles_cache = None
 
 
 def reset_caches():
-    global _known_users, _admins_cache
+    global _known_users, _admins_cache, _roles_cache
     _known_users = None
     _admins_cache = None
+    _roles_cache = None
     _seen_today.clear()

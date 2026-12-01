@@ -31,21 +31,67 @@ async def _claim(key: str) -> bool:
         return False
 
 
-async def _daily(context: ContextTypes.DEFAULT_TYPE, key: str, text: str):
+async def _daily(context: ContextTypes.DEFAULT_TYPE, key: str, text: str, markup=None):
     if not text or not await _claim(key):
         return
     targets = await users.audience(key)
     ok, fail, dead = await send_bulk(context.bot, targets, text=text,
-                                     markup=kb([("🏠 الرئيسية", "home")]))
+                                     markup=markup or kb([("🏠 الرئيسية", "home")]))
     log.info("daily %s: ok=%s fail=%s dead=%s", key, ok, fail, dead)
 
 
 async def job_morning(context):
-    await _daily(context, "morning", AZKAR_MORNING)
+    await _daily(context, "morning", AZKAR_MORNING,
+                 kb([("📿 أذكار الصباح كاملة بالعدّاد", "AZR:m:0:0")], [("🏠 الرئيسية", "home")]))
 
 
 async def job_evening(context):
-    await _daily(context, "evening", AZKAR_EVENING)
+    await _daily(context, "evening", AZKAR_EVENING,
+                 kb([("📿 أذكار المساء كاملة بالعدّاد", "AZR:e:0:0")], [("🏠 الرئيسية", "home")]))
+
+
+async def job_quran(context):
+    """20:30 — تذكير من حدّد هدفاً للقرآن ولم يسجّل وردَه اليوم."""
+    if not await _claim("quran"):
+        return
+    targets = await users.audience("quran")
+    profs = await users.profiles_bulk(targets)
+    for uid in targets:
+        st = users.quran_status(profs.get(uid, {}))
+        if not st["goal"] or st["done_today"]:
+            continue
+        extra = f"\n🔥 حافظ على سلسلتك: {st['streak']} يوماً" if st["streak"] else ""
+        await send_bulk(context.bot, [uid],
+                        text=f"📖 لم تسجّل وردك من القرآن اليوم ({st['goal']} صفحة).{extra}",
+                        markup=kb([(f"✅ قرأت وردي ({st['goal']} ص)", f"QR:log:{st['goal']}")],
+                                  [("📖 وردي", "QR:show")]))
+
+
+async def job_minute(context):
+    """كل دقيقة: تنبيهات الأذان والإعلانات المجدولة."""
+    import time as _t
+    from datetime import datetime
+    from .handlers import religious
+    now = datetime.now(config.TZ)
+    hm = now.strftime("%H:%M")
+    try:
+        due = await religious.adhan_due(now)
+        if due and await _claim(f"adhan:{hm}"):
+            for uid, key, at, w, off in due:
+                await send_bulk(context.bot, [uid], text=religious.adhan_text(key, at, w, off))
+    except Exception:
+        log.exception("adhan tick failed")
+    try:
+        for it in await content.sched_pop_due(int(_t.time())):
+            targets = await users.audience(None, it.get("year"))
+            ok, fail, dead = await send_bulk(context.bot, targets, copy_from=(it["chat"], it["mid"]))
+            try:
+                await context.bot.send_message(it["by"], f"✅ أُرسل إعلانك المجدول إلى <b>{ok}</b> طالباً"
+                                                         + (f" (فشل {fail})" if fail else ""))
+            except Exception:
+                pass
+    except Exception:
+        log.exception("scheduled broadcast tick failed")
 
 
 async def job_ayah(context):
@@ -177,7 +223,7 @@ def schedule(app: Application):
     daily = [
         (job_morning, 7, 0), (job_timetable, 7, 15), (job_ayah, 8, 0), (job_wird, 10, 0),
         (job_evening, 17, 0), (job_review, 18, 30), (job_exams, 19, 0), (job_hadith, 20, 0),
-        (job_dua, 21, 0),
+        (job_quran, 20, 30), (job_dua, 21, 0),
     ]
     for fn, h, m in daily:
         jq.run_daily(fn, time=dtime(h, m, tzinfo=tz), name=fn.__name__)
@@ -185,3 +231,5 @@ def schedule(app: Application):
     jq.run_daily(job_backup, time=dtime(3, 0, tzinfo=tz), days=(5,), name="job_backup")
     # السبت 20:00 (6 = السبت)
     jq.run_daily(job_weekly, time=dtime(20, 0, tzinfo=tz), days=(6,), name="job_weekly")
+    # كل دقيقة، عند الثانية 5 تقريباً
+    jq.run_repeating(job_minute, interval=60, first=5, name="job_minute")

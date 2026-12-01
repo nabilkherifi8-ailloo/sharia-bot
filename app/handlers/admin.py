@@ -15,7 +15,7 @@ from telegram.ext import ContextTypes
 from .. import catalog, users, content, config, backup
 from ..storage import store
 from ..catalog import CATS, CAT_ICON, KIND_LABEL, KINDS
-from ..common import is_admin, is_owner, set_await, clear_await, on_await
+from ..common import is_admin, is_owner, role_of, set_await, clear_await, on_await
 from ..ui import esc, kb, pairs, pager_row, safe_edit, progress_bar
 
 log = logging.getLogger(__name__)
@@ -33,18 +33,37 @@ async def _audit(update, action):
 #  الدخول
 # ════════════════════════════════════════════════════════════════
 
-def main_menu_kb(owner: bool):
+def main_menu_kb(role: str, open_tickets: int = 0):
+    if role is True:
+        role = "owner"
+    elif role is False:
+        role = "admin"
+    if role == "content":
+        return kb(
+            [("📚 إدارة الدروس", "A:n:root"), ("📝 الكويز", "A:q:0")],
+            [("📅 جداول المحاضرات", "A:tt"), ("📚 القاموس", "A:t:0")],
+            [("🗓️ التقويم والامتحانات", "A:c")],
+            [("✖️ إغلاق", "A:x")])
     rows = [
         [("📚 إدارة الدروس", "A:n:root"), ("📝 الكويز", "A:q:0")],
+        [(f"📩 رسائل الطلاب المفتوحة ({open_tickets})", "A:tk")],
         [("📢 إعلان للطلاب", "A:b"), ("🗳️ استطلاع", "A:p")],
         [("🗓️ التقويم والامتحانات", "A:c"), ("📚 القاموس", "A:t:0")],
-        [("📅 جداول المحاضرات", "A:tt"), ("📊 الإحصائيات", "A:s")],
+        [("📅 جداول المحاضرات", "A:tt"), ("❓ الأسئلة الشائعة", "A:fq:0")],
+        [("💬 الردود الجاهزة", "A:cr"), ("📊 الإحصائيات", "A:s")],
         [("🗑️ سلة المحذوفات", "A:tr"), ("📜 سجل العمليات", "A:log")],
     ]
-    if owner:
-        rows.append([("💾 نسخة احتياطية", "A:bk"), ("👥 المشرفون", "A:ad")])
+    if role == "owner":
+        rows.append([("💾 نسخة احتياطية", "A:bk"), ("👥 المشرفون والأدوار", "A:ad")])
     rows.append([("✖️ إغلاق", "A:x")])
     return kb(*rows)
+
+
+async def _menu(uid, bot):
+    role = await role_of(uid, bot)
+    n = len(await content.tickets_open(100)) if role != "content" else 0
+    text = MAIN_TEXT + (f"\n\n<i>دورك: {users.ROLES.get(role, '👑 المالك')}</i>" if role != "owner" else "")
+    return text, main_menu_kb(role, n)
 
 
 MAIN_TEXT = ("🛠️ <b>لوحة المشرفين</b>\n\n"
@@ -61,7 +80,8 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     clear_await(context)
     context.user_data.pop("upl", None)
     await catalog.load()
-    await update.message.reply_text(MAIN_TEXT, reply_markup=main_menu_kb(is_owner(uid)))
+    text, markup = await _menu(uid, context.bot)
+    await update.message.reply_text(text, reply_markup=markup)
 
 
 async def cmd_adminhelp(update: Update, context):
@@ -95,14 +115,16 @@ async def route(update: Update, context, args):
         return await q.answer("؟")
     if sub in OWNER_ONLY and not is_owner(uid):
         return await q.answer("❌ للمالك فقط.", show_alert=True)
+    if sub not in CONTENT_ALLOWED and await role_of(uid, context.bot) == "content":
+        return await q.answer("❌ هذا القسم للمشرف العام.", show_alert=True)
     return await fn(update, context, rest)
 
 
 async def a_home(update, context, args):
     clear_await(context)
     context.user_data.pop("upl", None)
-    await safe_edit(update.callback_query.message, MAIN_TEXT,
-                    main_menu_kb(is_owner(update.effective_user.id)))
+    text, markup = await _menu(update.effective_user.id, context.bot)
+    await safe_edit(update.callback_query.message, text, markup)
 
 
 async def a_close(update, context, args):
@@ -528,9 +550,11 @@ async def _broadcast_task(context, status_msg, targets, **kw):
 
 async def a_broadcast(update, context, args):
     set_await(context, "a_bc")
+    n = len(await content.sched_list())
     await safe_edit(update.callback_query.message,
                     "📢 <b>إعلان جديد</b>\n\nأرسل الإعلان الآن كما تريده أن يصل: نص، صورة مع تعليق، ملف، "
-                    "صوت... (سيُنسخ كما هو).", _cancel_kb("A:home"))
+                    "صوت... (سيُنسخ كما هو).",
+                    kb([(f"🗓️ الإعلانات المجدولة ({n})", "A:bl")] if n else None, [("❌ إلغاء", "A:home")]))
 
 
 @on_await("a_bc", any_type=True, admin=True)
@@ -552,9 +576,73 @@ async def a_broadcast_target(update, context, args):
     targets = await users.audience(None, year_id)
     bc["targets"] = targets
     who = "كل الطلاب" if not year_id else catalog.node(year_id)["name"]
+    bc["year"] = year_id
     await safe_edit(update.callback_query.message,
-                    f"📢 تأكيد الإرسال إلى <b>{esc(who)}</b> ({len(targets)} طالباً)؟",
-                    kb([("✅ أرسل الآن", "A:bgo")], [("❌ إلغاء", "A:home")]))
+                    f"📢 الإرسال إلى <b>{esc(who)}</b> ({len(targets)} طالباً):",
+                    kb([("✅ أرسل الآن", "A:bgo")], [("⏰ جدولة لوقت لاحق", "A:bsch")], [("❌ إلغاء", "A:home")]))
+
+
+async def a_broadcast_schedule(update, context, args):
+    if not context.user_data.get("bc"):
+        return await update.callback_query.answer("انتهت الصلاحية")
+    set_await(context, "a_bc_when")
+    await safe_edit(update.callback_query.message,
+                    "⏰ <b>متى يُرسل؟</b> اكتب الوقت بإحدى الصيغ:\n"
+                    "<code>18:30</code> (اليوم، أو غداً إن مضى)\n<code>غدا 07:00</code>\n"
+                    "<code>05/12 18:30</code>\n<code>2026-12-05 18:30</code>\n\n"
+                    "<i>⚠️ لا تحذف رسالة الإعلان من محادثتك مع البوت قبل موعد الإرسال.</i>",
+                    _cancel_kb("A:home"))
+
+
+@on_await("a_bc_when", admin=True)
+async def a_broadcast_when_input(update: Update, context, state):
+    import time as _t
+    bc = context.user_data.get("bc")
+    if not bc:
+        return await update.message.reply_text("⚠️ انتهت الصلاحية، ابدأ الإعلان من جديد.")
+    when = content.parse_when(update.message.text)
+    if not when or when.timestamp() <= _t.time() + 30:
+        set_await(context, "a_bc_when")
+        return await update.message.reply_text("⚠️ لم أفهم الوقت أو أنه مضى. مثال: <code>غدا 07:00</code>")
+    bc["when"] = int(when.timestamp())
+    await update.message.reply_text(
+        f"⏰ سيُرسل الإعلان: <b>{when.strftime('%Y-%m-%d %H:%M')}</b> (توقيت الجزائر). تأكيد؟",
+        reply_markup=kb([("✅ جدولة", "A:bsok")], [("❌ إلغاء", "A:home")]))
+
+
+async def a_broadcast_schedule_ok(update, context, args):
+    bc = context.user_data.pop("bc", None)
+    if not bc or "when" not in bc:
+        return await update.callback_query.answer("انتهت الصلاحية")
+    await content.sched_add(bc["when"], {"chat": bc["chat"], "mid": bc["mid"], "year": bc.get("year"),
+                                         "by": update.effective_user.id,
+                                         "name": update.effective_user.full_name or ""})
+    await _audit(update, "جدول إعلاناً")
+    await safe_edit(update.callback_query.message, "✅ جُدول الإعلان.",
+                    kb([("🗓️ الإعلانات المجدولة", "A:bl")], [("🛠️ اللوحة", "A:home")]))
+
+
+async def a_broadcast_list(update, context, args):
+    from datetime import datetime as _dt
+    items = await content.sched_list()
+    rows = []
+    for i, (ts, it, _raw) in enumerate(items):
+        y = catalog.node(it.get("year"))
+        label = _dt.fromtimestamp(ts, config.TZ).strftime("%m-%d %H:%M") + (f" · {y['name']}" if y else " · الكل")
+        rows.append([(f"🗑️ {label} — {it.get('name', '')[:12]}", f"A:bsx:{i}")])
+    rows.append([("➕ إعلان جديد", "A:b"), ("🛠️ اللوحة", "A:home")])
+    await safe_edit(update.callback_query.message,
+                    "🗓️ <b>الإعلانات المجدولة</b>\nاضغط على إعلان لإلغائه:" if items else "🗓️ لا إعلانات مجدولة.",
+                    kb(*rows))
+
+
+async def a_broadcast_cancel(update, context, args):
+    items = await content.sched_list()
+    i = int(args[0])
+    if 0 <= i < len(items) and await content.sched_cancel(items[i][2]):
+        await _audit(update, "ألغى إعلاناً مجدولاً")
+        await update.callback_query.answer("🗑️ أُلغي")
+    await a_broadcast_list(update, context, [])
 
 
 async def a_broadcast_go(update, context, args):
@@ -1239,14 +1327,33 @@ async def a_restore_ok(update, context, args):
 
 async def a_admins(update, context, args):
     extra = sorted(await users.extra_admins())
+    rl = await users.roles()
     profs = await users.profiles_bulk(extra)
-    rows = [[(f"🗑️ {users.display_name(profs.get(u, {}), str(u))} ({u})", f"A:adx:{u}")] for u in extra]
+    rows = []
+    for u in extra:
+        name = users.display_name(profs.get(u, {}), str(u))[:16]
+        role = rl.get(u, "admin")
+        other = "content" if role == "admin" else "admin"
+        rows.append([(f"{users.ROLES[role].split()[0]} {name}", f"A:adr:{u}:{other}"), ("🗑️", f"A:adx:{u}")])
     rows.append([("➕ إضافة مشرف", "A:ada")])
     rows.append([("🛠️ اللوحة", "A:home")])
     await safe_edit(update.callback_query.message,
-                    "👥 <b>المشرفون</b>\n\n"
-                    "• المالك وأعضاء مجموعة المشرفين لديهم الصلاحية تلقائياً.\n"
-                    "• هنا تضيف مشرفين من خارج المجموعة (اضغط على أحدهم لإزالته):", kb(*rows))
+                    "👥 <b>المشرفون والأدوار</b>\n\n"
+                    "🛡️ <b>مشرف عام</b>: كل الصلاحيات ما عدا النسخ الاحتياطي وإدارة المشرفين.\n"
+                    "📚 <b>مشرف محتوى</b>: الدروس، الكويز، الجداول، التقويم، القاموس فقط.\n\n"
+                    "• أعضاء مجموعة المشرفين «مشرفون عامّون» تلقائياً.\n"
+                    "• اضغط على اسم المشرف لتبديل دوره، و🗑️ لإزالته.", kb(*rows))
+
+
+async def a_admin_role(update, context, args):
+    uid, role = int(args[0]), args[1]
+    if role not in users.ROLES:
+        return
+    await users.add_admin(uid)
+    await users.set_role(uid, role)
+    await _audit(update, f"جعل {uid} {users.ROLES[role]}")
+    await update.callback_query.answer(f"✅ {users.ROLES[role]}")
+    await a_admins(update, context, [])
 
 
 async def a_admin_add(update, context, args):
@@ -1272,7 +1379,9 @@ async def a_admin_add_input(update: Update, context, state):
         return await msg.reply_text("⚠️ لم أتعرف على المعرّف (قد تكون خصوصية الحساب تمنع ذلك). أرسل الرقم مباشرة:")
     await users.add_admin(uid)
     await _audit(update, f"أضاف مشرفاً {uid}")
-    await msg.reply_text(f"✅ أُضيف <code>{uid}</code> مشرفاً.", reply_markup=kb([("👥 المشرفون", "A:ad")]))
+    await msg.reply_text(f"✅ أُضيف <code>{uid}</code>. ما دوره؟",
+                         reply_markup=kb([("🛡️ مشرف عام", f"A:adr:{uid}:admin")],
+                                         [("📚 مشرف محتوى", f"A:adr:{uid}:content")]))
 
 
 async def a_admin_remove(update, context, args):
@@ -1281,6 +1390,128 @@ async def a_admin_remove(update, context, args):
     clear_member_cache()
     await _audit(update, f"أزال المشرف {args[0]}")
     await a_admins(update, context, [])
+
+
+# ════════════════════════════════════════════════════════════════
+#  رسائل الطلاب المفتوحة
+# ════════════════════════════════════════════════════════════════
+
+def _msg_link(mid: int) -> str | None:
+    s = str(config.ADMIN_CHAT_ID)
+    if s.startswith("-100"):
+        return f"https://t.me/c/{s[4:]}/{mid}"
+    return None
+
+
+async def a_tickets(update, context, args):
+    import time as _t
+    from telegram import InlineKeyboardButton as Btn
+    tks = await content.tickets_open(30)
+    rows = []
+    now = _t.time()
+    for h, ts in tks:
+        t = await content.ticket_get(h) or {}
+        age = int((now - ts) // 3600)
+        age_s = f"{age // 24}ي" if age >= 24 else f"{age}س"
+        label = f"🕐 {age_s} · {t.get('p', '…')}"[:48]
+        link = _msg_link(h)
+        rows.append([Btn(label, url=link) if link else (label, "noop"), ("✅", f"A:tkc:{h}")])
+    rows.append([("🛠️ اللوحة", "A:home")])
+    text = ("📩 <b>رسائل الطلاب المفتوحة</b> (الأقدم أولاً)\n"
+            "اضغط على الرسالة للانتقال إليها في المجموعة، و✅ لإغلاقها دون رد." if tks else
+            "📩 لا رسائل مفتوحة — كل الرسائل رُدّ عليها 🌟")
+    await safe_edit(update.callback_query.message, text, kb(*rows))
+
+
+async def a_ticket_close(update, context, args):
+    from .student import close_ticket_header
+    await close_ticket_header(context.bot, int(args[0]), update.effective_user.full_name or "", "أُغلقت")
+    await a_tickets(update, context, [])
+
+
+# ════════════════════════════════════════════════════════════════
+#  الأسئلة الشائعة
+# ════════════════════════════════════════════════════════════════
+
+async def a_faq(update, context, args):
+    page = int(args[0]) if args and args[0].isdigit() else 0
+    items = await content.faq()
+    rows = [[(f"🗑️ {it['q'][:45]}", f"A:fqx:{i}")] for i, it in enumerate(items)][page * 10:(page + 1) * 10]
+    rows.append(pager_row("A:fq:", page, len(items), 10))
+    rows.append([("➕ أسئلة", "A:fqa"), ("🛠️ اللوحة", "A:home")])
+    await safe_edit(update.callback_query.message,
+                    f"❓ <b>الأسئلة الشائعة</b> ({len(items)})\n"
+                    "تظهر للطلاب في «المساعدة»، ويقترحها البوت تلقائياً قبل إرسال أي رسالة مشابهة لكم.\n"
+                    "اضغط على سؤال لحذفه.", kb(*rows))
+
+
+async def a_faq_add(update, context, args):
+    set_await(context, "a_faq")
+    await safe_edit(update.callback_query.message,
+                    "➕ أرسل الأسئلة: <b>السطر الأول السؤال، وما بعده الجواب</b>، وافصل بين كل سؤال وآخر بسطر فارغ:\n\n"
+                    "<code>متى تبدأ امتحانات السداسي الأول؟\nتبدأ يوم 12 جانفي حسب الرزنامة المعلّقة.\n\n"
+                    "كيف أحصل على شهادة مدرسية؟\nمن مصلحة التمدرس بالكلية، بإحضار بطاقة الطالب.</code>",
+                    _cancel_kb("A:fq:0"))
+
+
+@on_await("a_faq", admin=True)
+async def a_faq_input(update: Update, context, state):
+    import re as _re
+    pairs_ = []
+    for block in _re.split(r"\n\s*\n", update.message.text.strip()):
+        lines = [l.strip() for l in block.strip().split("\n") if l.strip()]
+        if len(lines) >= 2:
+            pairs_.append((lines[0][:150], "\n".join(lines[1:])[:1500]))
+    if not pairs_:
+        set_await(context, "a_faq")
+        return await update.message.reply_text("⚠️ كل سؤال يحتاج سطرين على الأقل: السؤال ثم الجواب.")
+    await content.faq_add_many(pairs_)
+    await _audit(update, f"أضاف {len(pairs_)} سؤالاً شائعاً")
+    await update.message.reply_text(f"✅ أُضيف {len(pairs_)} سؤالاً.", reply_markup=kb([("❓ الأسئلة الشائعة", "A:fq:0")]))
+
+
+async def a_faq_delete(update, context, args):
+    await content.faq_delete(int(args[0]))
+    await update.callback_query.answer("🗑️ حُذف")
+    await a_faq(update, context, ["0"])
+
+
+# ════════════════════════════════════════════════════════════════
+#  الردود الجاهزة
+# ════════════════════════════════════════════════════════════════
+
+async def a_canned(update, context, args):
+    items = await content.canned()
+    rows = [[(f"🗑️ {t[:45]}", f"A:crx:{i}")] for i, t in enumerate(items)]
+    rows.append([("➕ ردود", "A:cra"), ("🛠️ اللوحة", "A:home")])
+    await safe_edit(update.callback_query.message,
+                    f"💬 <b>الردود الجاهزة</b> ({len(items)})\n"
+                    "تظهر أول 6 منها أزراراً تحت كل رسالة طالب في المجموعة: ضغطة واحدة تُرسل الرد وتُغلق الرسالة.\n"
+                    "اضغط على رد لحذفه.", kb(*rows))
+
+
+async def a_canned_add(update, context, args):
+    set_await(context, "a_canned")
+    await safe_edit(update.callback_query.message,
+                    "➕ أرسل الردود، وافصل بين كل رد وآخر بسطر فارغ:\n\n"
+                    "<code>وصلت رسالتك، سنضيف الدرس قريباً بإذن الله.\n\n"
+                    "الدرس موجود: افتح 📚 دروسي ثم المادة.\n\n"
+                    "راجع أستاذ المادة في هذا الشأن.</code>", _cancel_kb("A:cr"))
+
+
+@on_await("a_canned", admin=True)
+async def a_canned_input(update: Update, context, state):
+    import re as _re
+    texts = [b.strip()[:500] for b in _re.split(r"\n\s*\n", update.message.text.strip()) if b.strip()]
+    await content.canned_add(texts)
+    await _audit(update, f"أضاف {len(texts)} رداً جاهزاً")
+    await update.message.reply_text(f"✅ أُضيف {len(texts)} رداً.", reply_markup=kb([("💬 الردود الجاهزة", "A:cr")]))
+
+
+async def a_canned_delete(update, context, args):
+    await content.canned_delete(int(args[0]))
+    await update.callback_query.answer("🗑️ حُذف")
+    await a_canned(update, context, [])
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1312,8 +1543,24 @@ SUBS = {
     # أخرى
     "s": a_stats, "se": a_stats_empty, "tr": a_trash, "trr": a_trash_restore, "log": a_log,
     "bk": a_backup, "bkn": a_backup_now, "rs": a_restore, "rsok": a_restore_ok,
-    "ad": a_admins, "ada": a_admin_add, "adx": a_admin_remove,
+    "ad": a_admins, "ada": a_admin_add, "adx": a_admin_remove, "adr": a_admin_role,
+    # المرحلة الخامسة
+    "bsch": a_broadcast_schedule, "bsok": a_broadcast_schedule_ok, "bl": a_broadcast_list,
+    "bsx": a_broadcast_cancel, "tk": a_tickets, "tkc": a_ticket_close,
+    "fq": a_faq, "fqa": a_faq_add, "fqx": a_faq_delete,
+    "cr": a_canned, "cra": a_canned_add, "crx": a_canned_delete,
 }
-OWNER_ONLY = {"bk", "bkn", "rs", "rsok", "ad", "ada", "adx"}
+OWNER_ONLY = {"bk", "bkn", "rs", "rsok", "ad", "ada", "adx", "adr"}
+
+# ما يُسمح به لـ «مشرف المحتوى»
+CONTENT_ALLOWED = {
+    "home", "x",
+    "n", "add", "ren", "up", "dn", "del", "delok", "l", "lt", "lc", "lu", "ld", "lm", "mvh", "mvx",
+    "lx", "lxok", "lxq", "upl", "uc", "ud", "nt",
+    "q", "qv", "qx", "qxok", "qa", "qc", "qp", "qe", "qb", "qm", "qpk", "qss",
+    "tt", "ttn", "tte", "ttx", "t", "ta", "tx",
+    "c", "cs", "cd", "cn", "ce", "cey", "cx",
+    "gq", "gqa", "gqe", "aic",
+}
 
 ROUTES = {"A": route}
