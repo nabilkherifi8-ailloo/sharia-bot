@@ -85,4 +85,6 @@ async def restore(d: dict) -> int:
     await catalog.load(force=True)
     content.reset_caches()
     users.reset_caches()
+    from . import mutoon
+    mutoon.reset_cache()
     return len(d["keys"])

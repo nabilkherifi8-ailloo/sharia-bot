@@ -1,12 +1,12 @@
 # ================================================================
-#  handlers/lessons.py — تصفّح الدروس، فتحها، البحث، المفضلة، الجديد
+#  handlers/lessons.py — تصفّح الدروس، فتحها، البحث، الجديد
 # ================================================================
 
 from telegram import Update, InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
-from .. import catalog, users, config, content
+from .. import catalog, users, config
 from ..catalog import CAT_ICON, CATS
 from ..common import set_await, on_await
 from ..ui import esc, kb, pager_row, safe_edit
@@ -56,9 +56,6 @@ async def browse(update: Update, context: ContextTypes.DEFAULT_TYPE, args):
                 frow.append(((("✅ " if cat == c else "") + lbl), f"N:{nid}:{c}"))
             rows.append(frow)
         rows.append(pager_row(f"N:{nid}:{cat}:", page, len(shown), PAGE))
-        nq = (await content.quiz_count_by_subj()).get(nid, 0)
-        if nq:
-            rows.append([(f"📝 اختبر نفسك في هذه المادة ({nq} ❓)", f"Q:go:s{nid}")])
         rows.append([("💬 اقترح درساً لهذه المادة", f"MSG:sug:{nid}")])
         rows.append([("⬅️ رجوع", parent_cb), ("🏠 الرئيسية", "home")])
         header = f"📖 <b>{esc(node['name'])}</b>\n<i>{esc(catalog.path_text(node['parent']))}</i>\n\n"
@@ -98,8 +95,7 @@ def social_kb(les, s) -> Kb:
     lid = les["id"]
     ai_row = [("🤖 المساعد في هذا الدرس: ملخص · أسئلة · صوت", f"X:m:{lid}")] if les.get("file") else None
     return kb(
-        [(f"{'❤️' if s['liked'] else '🤍'} أفادني ({s['likes']})", f"LK:{lid}"),
-         (f"{'⭐ في المفضلة' if s['fav'] else '☆ أضف للمفضلة'}", f"FV:{lid}")],
+        [(f"{'❤️' if s['liked'] else '🤍'} أفادني ({s['likes']})", f"LK:{lid}")],
         ai_row,
         [("📂 دروس المادة", f"N:{les['subj']}"), ("🏠 الرئيسية", "home")],
     )
@@ -132,7 +128,6 @@ async def open_lesson(update: Update, context, args):
             await _report_broken(context, les, str(e))
             return
     await users.count_download(les["id"])
-    await users.push_recent(uid, les["id"])
 
 
 async def _report_broken(context, les, err):
@@ -160,21 +155,6 @@ async def like(update: Update, context, args):
         pass
 
 
-async def fav(update: Update, context, args):
-    await catalog.load()
-    q = update.callback_query
-    les = catalog.lesson(args[0])
-    if not les:
-        return await q.answer("⚠️ الدرس غير موجود.")
-    added = await users.toggle_fav(update.effective_user.id, les["id"])
-    await q.answer("⭐ أُضيف إلى المفضلة" if added else "أُزيل من المفضلة")
-    s = await users.lesson_social(update.effective_user.id, les["id"])
-    try:
-        await q.message.edit_reply_markup(_merge_url(q, social_kb(les, s), les))
-    except BadRequest:
-        pass
-
-
 def _merge_url(q, markup, les):
     if les.get("url"):
         return Kb([[Btn("🔗 فتح الرابط", url=les["url"])]] + list(markup.inline_keyboard))
@@ -182,7 +162,7 @@ def _merge_url(q, markup, les):
 
 
 # ────────────────────────────────────────────────────────────────
-#  قوائم: المفضلة، آخر ما فتح، الجديد، نتائج البحث
+#  قوائم: الجديد، نتائج البحث
 # ────────────────────────────────────────────────────────────────
 
 def _list_view(title, lessons, prefix, page, empty_text, extra_rows=(), suffix=""):
@@ -193,25 +173,6 @@ def _list_view(title, lessons, prefix, page, empty_text, extra_rows=(), suffix="
     rows.append([("🏠 الرئيسية", "home")])
     text = f"{title}\n\n" + (f"({len(lessons)})" if lessons else empty_text)
     return text, kb(*rows)
-
-
-async def fav_list(update, context, args):
-    await catalog.load()
-    page = int(args[0]) if args and args[0].isdigit() else 0
-    ids = await users.favs(update.effective_user.id)
-    lessons = [catalog.lesson(i) for i in ids if catalog.lesson(i)]
-    lessons.sort(key=lambda l: l["title"])
-    t, k = _list_view("⭐ <b>المفضلة</b>", lessons, "FAV:", page,
-                      "لا شيء بعد. اضغط ☆ تحت أي درس لإضافته هنا.")
-    await safe_edit(update.callback_query.message, t, k)
-
-
-async def recent_list(update, context, args):
-    await catalog.load()
-    ids = await users.recent(update.effective_user.id)
-    lessons = [catalog.lesson(i) for i in ids if catalog.lesson(i)]
-    t, k = _list_view("🕘 <b>آخر ما فتحت</b>", lessons, "REC:", 0, "لم تفتح أي درس بعد.")
-    await safe_edit(update.callback_query.message, t, k)
 
 
 async def new_list(update, context, args):
@@ -276,6 +237,5 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 ROUTES = {
-    "N": browse, "L": open_lesson, "LK": like, "FV": fav,
-    "FAV": fav_list, "REC": recent_list, "NEW": new_list, "S": search_ask,
+    "N": browse, "L": open_lesson, "LK": like, "NEW": new_list, "S": search_ask,
 }

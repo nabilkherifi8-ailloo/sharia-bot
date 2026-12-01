@@ -5,8 +5,7 @@
 #  ❓ اسأل عن الدرس   — إجابات من محتوى الملف نفسه مع الصفحات
 #  🎯 اختبر فهمك     — أسئلة مولّدة من الدرس (تُحفظ وتُعاد للجميع)
 #  🎧 استمع للملخص   — قراءة صوتية (تُحفظ في تيليغرام وتُعاد بلا تكلفة)
-#  🧠 حلّل أخطائي    — تحليل نقاط الضعف من أسئلة المراجعة
-#  🛠️ للمشرف: توليد أسئلة للبنك من درس + مراجعتها قبل الإضافة
+#  🛠️ للمشرف: مسح ذاكرة المساعد لدرس (لإعادة التوليد)
 # ================================================================
 
 import io
@@ -19,7 +18,7 @@ import logging
 from telegram import Update
 from telegram.constants import ChatAction
 
-from .. import ai_core, catalog, users, content, config
+from .. import ai_core, catalog, config, users
 from ..ai_core import AIError
 from ..storage import store
 from ..common import set_await, on_await
@@ -43,7 +42,6 @@ def _lock(key: str) -> asyncio.Lock:
 def K_SUM(lid): return store.k("aic", "sum", lid)
 def K_QUIZ(lid): return store.k("aic", "quiz", lid)
 def K_TTS(lid): return store.k("aic", "tts", lid)
-def K_XQDONE(lid): return store.k("aic", "done", lid)
 
 
 SUM_PROMPT = (
@@ -286,11 +284,10 @@ async def test_start(update: Update, context, lid):
         items = await get_lesson_quiz(context.bot, les, update.effective_user.id)
     except AIError as e:
         return await _replace(context, chat, wait, str(e), kb([("🏠 الرئيسية", "home")]))
-    first_time = not await store.sismember(K_XQDONE(lid), update.effective_user.id)
     order = list(range(len(items)))
     random.shuffle(order)
     context.user_data["xq"] = {"lid": lid, "order": order, "i": 0, "score": 0,
-                               "tok": secrets.token_hex(3), "pts": first_time}
+                               "tok": secrets.token_hex(3)}
     if wait:
         try:
             await wait.delete()
@@ -326,7 +323,6 @@ async def test_answer(update: Update, context, args):
     xq["i"] += 1
     if right:
         xq["score"] += 1
-    await users.record_answer(update.effective_user.id, right, 1 if (right and xq["pts"]) else 0)
     res = "✅ <b>صحيح!</b>" if right else f"❌ <b>خطأ.</b> الصحيح: <b>{esc(it['choices'][it['answer']])}</b>"
     if it.get("explain"):
         res += f"\n💡 {esc(it['explain'])}"
@@ -353,17 +349,14 @@ async def _finish(msg, context):
     xq = context.user_data.pop("xq", None)
     if not xq:
         return
-    uid = msg.chat_id
     total = xq["i"] or 0
     score = xq["score"]
-    await store.sadd(K_XQDONE(xq["lid"]), uid)
     pct = round(score * 100 / total) if total else 0
     verdict = ("🌟 ممتاز! فهمت الدرس جيداً." if pct >= 80 else
                "👍 جيد، راجع النقاط التي أخطأت فيها." if pct >= 50 else
                "📖 يُستحسن إعادة قراءة الدرس أو ملخصه ثم المحاولة مجدداً.")
-    pts_note = f"\n⭐ +{score} نقطة" if xq["pts"] and score else ("\n<i>(النقاط تُحتسب في أول محاولة فقط)</i>" if not xq["pts"] else "")
     lid = xq["lid"]
-    await safe_edit(msg, f"🏁 <b>النتيجة: {score}/{total}</b> ({pct}%)\n{verdict}{pts_note}",
+    await safe_edit(msg, f"🏁 <b>النتيجة: {score}/{total}</b> ({pct}%)\n{verdict}",
                     kb([("🔁 أعد الاختبار", f"X:t:{lid}"), ("📝 الملخص", f"X:s:{lid}")],
                        [("❓ اسأل عن الدرس", f"X:q:{lid}"), ("🏠 الرئيسية", "home")]))
 
@@ -429,132 +422,8 @@ async def audio(update: Update, context, lid):
 
 
 # ────────────────────────────────────────────────────────────────
-#  حلّل أخطائي
+#  للمشرف: إعادة ضبط ذاكرة المساعد لدرس
 # ────────────────────────────────────────────────────────────────
-
-ANALYSIS_PROMPT = (
-    "هذه أسئلة أخطأ فيها طالب في كلية العلوم الشرعية، مع الجواب الصحيح لكل سؤال.\n"
-    "حلّل أخطاءه تحليلاً تربوياً موجزاً:\n"
-    "1) **الموضوعات** التي يظهر فيها الضعف (جمّع الأسئلة المتقاربة).\n"
-    "2) **نوع الخطأ** الغالب: خلط بين مصطلحات؟ حفظ؟ فهم؟\n"
-    "3) **خطة مذاكرة** عملية من 3-5 خطوات.\n"
-    "4) **قاعدة أو ضابط** يساعده على التمييز في موضع الخلط.\n"
-    "اكتب بالعربية الفصحى بلهجة مشجعة، في حدود 300 كلمة. تنسيق بسيط: **عريض** وقوائم بـ -.\n\n"
-)
-
-
-async def analyze(update: Update, context, args):
-    q = update.callback_query
-    uid = update.effective_user.id
-    chat = update.effective_chat.id
-    ids = [int(x) for x in await store.raw("ZRANGE", users.K_REVIEW(uid), 0, 29) or []]
-    qs = [x for x in [await content.quiz_get(i) for i in ids] if x]
-    if len(qs) < 2:
-        return await q.answer("يلزم سؤالان خاطئان على الأقل في «مراجعة أخطائي» للتحليل.", show_alert=True)
-    ok, _ = await _quota_ok(uid)
-    if not ok:
-        return await context.bot.send_message(chat, QUOTA_MSG)
-    try:
-        await q.answer("⏳ أحلّل...")
-    except Exception:
-        pass
-    await catalog.load()
-    lines = []
-    for x in qs:
-        subj = catalog.node(x.get("subj"))
-        lines.append(f"- [{subj['name'] if subj else 'عام'}] {x['q']} ← الصحيح: {x['choices'][x['answer']]}")
-    prof = await users.profile(uid)
-    tot, right = int(prof.get("q_total") or 0), int(prof.get("q_right") or 0)
-    stats = f"\nدقة الطالب العامة: {round(right * 100 / tot)}% في {tot} سؤالاً." if tot else ""
-    wait = await context.bot.send_message(chat, "⏳ أحلّل أخطاءك...")
-    try:
-        text = await ai_core.generate([{"role": "user", "parts": [{"text": ANALYSIS_PROMPT + "\n".join(lines) + stats}]}],
-                                      temperature=0.4)
-    except AIError as e:
-        return await _replace(context, chat, wait, str(e))
-    try:
-        await wait.delete()
-    except Exception:
-        pass
-    await send_long(context.bot, chat, f"🧠 <b>تحليل أخطائك</b> ({len(qs)} سؤالاً)\n\n{md_to_html(text)}",
-                    reply_markup=kb([("🔁 راجع أخطائي", "Q:go:r")], [("📝 الاختبارات", "Q:menu")]))
-
-
-# ────────────────────────────────────────────────────────────────
-#  للمشرف: توليد أسئلة للبنك من درس، وإعادة ضبط ذاكرة المساعد
-# ────────────────────────────────────────────────────────────────
-
-async def admin_generate(update: Update, context, args):
-    q = update.callback_query
-    lid = args[0]
-    les = _file_lesson(lid)
-    if not les:
-        return await q.answer("التوليد متاح لملفات PDF فقط.", show_alert=True)
-    try:
-        await q.answer("⏳ جاري التوليد...")
-    except Exception:
-        pass
-    chat = update.effective_chat.id
-    wait = await context.bot.send_message(chat, "⏳ أقرأ الدرس وأولّد 10 أسئلة... (حتى دقيقة)")
-    try:
-        items = await generate_questions(context.bot, les, 10)
-    except AIError as e:
-        return await _replace(context, chat, wait, str(e), kb([("📄 الدرس", f"A:l:{lid}")]))
-    context.user_data["genq"] = {"lid": lid, "items": items}
-    lines = [f"🤖 <b>أسئلة مولّدة</b> من «{esc(les['title'])}» — راجعها قبل الإضافة:\n"]
-    for n, it in enumerate(items, 1):
-        lines.append(f"<b>{n}. {esc(it['q'])}</b>")
-        lines += [f"   {'✅' if i == it['answer'] else '▫️'} {esc(c)}" for i, c in enumerate(it["choices"])]
-        if it.get("explain"):
-            lines.append(f"   💡 <i>{esc(it['explain'])}</i>")
-    subj = catalog.node(les["subj"])
-    lines.append(f"\nستُربط بمادة: <b>{esc(subj['name']) if subj else '—'}</b>")
-    try:
-        await wait.delete()
-    except Exception:
-        pass
-    await send_long(context.bot, chat, "\n".join(lines), reply_markup=kb(
-        [(f"✅ أضف الكل ({len(items)})", "A:gqa")],
-        [("✏️ أضف مع التعديل", "A:gqe")],
-        [("🔄 توليد جديد", f"A:gq:{lid}"), ("❌ إلغاء", f"A:l:{lid}")]))
-
-
-def _to_bulk_text(items) -> str:
-    out = []
-    for it in items:
-        block = [it["q"]] + [("+ " if i == it["answer"] else "- ") + c for i, c in enumerate(it["choices"])]
-        if it.get("explain"):
-            block.append("? " + it["explain"])
-        out.append("\n".join(block))
-    return "\n\n".join(out)
-
-
-async def admin_generate_add(update: Update, context, args):
-    g = context.user_data.pop("genq", None)
-    if not g:
-        return await update.callback_query.answer("انتهت الصلاحية")
-    les = catalog.lesson(g["lid"])
-    for it in g["items"]:
-        if les:
-            it["subj"] = les["subj"]
-    n = await content.quiz_add_many(g["items"])
-    await content.audit(update.effective_user.id, update.effective_user.full_name or "",
-                        f"أضاف {n} سؤالاً مولّداً من «{les['title'] if les else g['lid']}»")
-    await safe_edit(update.callback_query.message, f"✅ أُضيف {n} سؤالاً إلى البنك.",
-                    kb([("📝 بنك الأسئلة", "A:q:0"), ("📄 الدرس", f"A:l:{g['lid']}")]))
-
-
-async def admin_generate_edit(update: Update, context, args):
-    """يرسل الأسئلة بصيغة الإضافة الجماعية لينسخها المشرف ويعدّلها ثم يرسلها."""
-    g = context.user_data.pop("genq", None)
-    if not g:
-        return await update.callback_query.answer("انتهت الصلاحية")
-    les = catalog.lesson(g["lid"])
-    set_await(context, "a_quiz_bulk", subj=les["subj"] if les else None)
-    await context.bot.send_message(update.effective_chat.id,
-                                   "✏️ انسخ الأسئلة التالية، عدّل ما تشاء (احذف أو صحّح)، ثم أرسلها:")
-    await send_long(context.bot, update.effective_chat.id, f"<code>{esc(_to_bulk_text(g['items']))}</code>")
-
 
 async def admin_reset_cache(update: Update, context, args):
     lid = args[0]
@@ -585,12 +454,9 @@ async def route(update: Update, context, args):
         return await test_quit(update, context, rest)
     if sub == "a":
         return await audio(update, context, rest[0])
-    if sub == "an":
-        return await analyze(update, context, rest)
 
 
 ROUTES = {"X": route}
 
 # أدوات المشرف تمر عبر موجّه اللوحة (الذي يتحقق من الصلاحية)
-ADMIN_SUBS = {"gq": admin_generate, "gqa": admin_generate_add, "gqe": admin_generate_edit,
-              "aic": admin_reset_cache}
+ADMIN_SUBS = {"aic": admin_reset_cache}

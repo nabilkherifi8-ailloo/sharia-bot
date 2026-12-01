@@ -163,43 +163,6 @@ async def job_timetable(context):
                         markup=kb([("📅 الجدول", "TT:t"), ("🏠 الرئيسية", "home")]))
 
 
-async def job_review(context):
-    """18:30 — تذكير من لديه أسئلة مستحقة للمراجعة."""
-    if not await _claim("review"):
-        return
-    import time as _t
-    targets = await users.audience("review")
-    if not targets:
-        return
-    now = int(_t.time())
-    res = await store.pipe([["ZCOUNT", users.K_REVIEW(u), "-inf", now] for u in targets])
-    for uid, n in zip(targets, res):
-        n = int(n or 0)
-        if n < 1:
-            continue
-        await send_bulk(context.bot, [uid],
-                        text=f"🔁 لديك <b>{n}</b> سؤالاً أخطأت فيه سابقاً حان وقت مراجعته.\n"
-                             "دقيقتان تكفيان لتثبيته 💪",
-                        markup=kb([("🔁 راجع الآن", "Q:go:r")]))
-
-
-async def job_weekly(context):
-    """السبت 20:00 — إعلان نتائج تحدي الأسبوع."""
-    if not await _claim("weekly"):
-        return
-    top = await users.weekly_board(3)
-    if not top:
-        return
-    profs = await users.profiles_bulk([u for u, _ in top])
-    medals = ["🥇", "🥈", "🥉"]
-    lines = ["🏆 <b>نتائج تحدي الأسبوع</b>\n"]
-    for i, (u, s) in enumerate(top):
-        lines.append(f"{medals[i]} {esc(users.display_name(profs.get(int(u), {}), 'طالب'))} — <b>{int(s)}</b> نقطة")
-    lines.append("\nمبارك للفائزين 🎉 — تحدٍّ جديد يبدأ غداً الأحد، فكن منهم!")
-    await send_bulk(context.bot, await users.audience("weekly"), text="\n".join(lines),
-                    markup=kb([("📝 ابدأ الآن", "Q:menu")]))
-
-
 async def job_backup(context):
     if not await _claim("backup"):
         return
@@ -222,14 +185,12 @@ def schedule(app: Application):
     tz = config.TZ
     daily = [
         (job_morning, 7, 0), (job_timetable, 7, 15), (job_ayah, 8, 0), (job_wird, 10, 0),
-        (job_evening, 17, 0), (job_review, 18, 30), (job_exams, 19, 0), (job_hadith, 20, 0),
+        (job_evening, 17, 0), (job_exams, 19, 0), (job_hadith, 20, 0),
         (job_quran, 20, 30), (job_dua, 21, 0),
     ]
     for fn, h, m in daily:
         jq.run_daily(fn, time=dtime(h, m, tzinfo=tz), name=fn.__name__)
     # الجمعة 03:00 (في PTB: 0=الأحد ... 5=الجمعة)
     jq.run_daily(job_backup, time=dtime(3, 0, tzinfo=tz), days=(5,), name="job_backup")
-    # السبت 20:00 (6 = السبت)
-    jq.run_daily(job_weekly, time=dtime(20, 0, tzinfo=tz), days=(6,), name="job_weekly")
     # كل دقيقة، عند الثانية 5 تقريباً
     jq.run_repeating(job_minute, interval=60, first=5, name="job_minute")

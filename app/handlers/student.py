@@ -1,6 +1,6 @@
 # ================================================================
 #  handlers/student.py — الترحيب، الرئيسية، الملف والإعدادات،
-#  الملاحظات، التقويم، القاموس، مراسلة المشرفين، الاستطلاع
+#  الملاحظات، التقويم، مراسلة المشرفين، الاستطلاع
 # ================================================================
 
 import logging
@@ -13,7 +13,7 @@ from telegram.ext import ContextTypes
 from .. import catalog, users, content, config
 from ..content_data import WILAYAS
 from ..common import set_await, clear_await, on_await, home_view
-from ..ui import esc, kb, pairs, pager_row, safe_edit, normalize_ar
+from ..ui import esc, kb, pairs, pager_row, safe_edit
 from . import lessons as lessons_h
 
 log = logging.getLogger(__name__)
@@ -56,15 +56,11 @@ HELP = (
     "📚 <b>دروسي</b> — دروس سنتك وتخصصك مباشرة (حدّدهما من ⚙️ ملفي)\n"
     "🔍 <b>بحث</b> — ابحث عن أي درس بالاسم، أو اكتب /search كلمة\n"
     "🆕 <b>الجديد</b> — ما أضيف في آخر أسبوعين\n"
-    "⭐ <b>المفضلة</b> — اضغط ☆ تحت أي درس لحفظه\n"
-    "📝 <b>الاختبارات</b> — أسئلة من سنتك أو حسب المادة، مع نقاط وإنجازات\n"
-    "🔁 <b>مراجعة أخطائي</b> — ما أخطأت فيه يعود إليك بعد 1 ثم 3 ثم 7 ثم 16 يوماً حتى تتقنه\n"
-    "🔥 <b>السلسلة</b> — أجب يومياً عن سؤال واحد على الأقل لتحافظ عليها\n"
-    "🏆 <b>الترتيب</b> — تحدي الأسبوع (يبدأ كل أحد)، والكل، وسنتك\n"
-    "📅 <b>جدول المحاضرات</b> — جدول تخصصك وتذكير صباحي بمحاضرات اليوم\n"
-    "🤖 <b>المساعد الذكي</b> — اسأل في الفقه والأصول والحديث والتفسير\n"
     "📄 <b>داخل كل درس PDF</b> — زر 🤖: ملخص، اسأل عن الدرس، اختبر فهمك، استمع للملخص\n"
-    "🧠 <b>حلّل أخطائي</b> — من قائمة الاختبارات: تحليل نقاط ضعفك وخطة مذاكرة\n"
+    "🧾 <b>حفظ المتون</b> — البيقونية، الرحبية، الآجرومية، الحائية: حفظ بالمقاطع وتسميع ذاتي وكتابي\n"
+    "⚖️ <b>حاسبة المواريث</b> — على مذهب مالك، مع الأسباب والحجب والعول والرد والمسائل الملقّبة\n"
+    "🤖 <b>المساعد الذكي</b> — اسأل في الفقه والأصول والحديث والتفسير\n"
+    "📅 <b>جدول المحاضرات</b> — جدول تخصصك وتذكير صباحي بمحاضرات اليوم\n"
     "🕌 <b>الصلاة</b> — مواقيت ولايتك (58 ولاية) وتنبيه اختياري قبل الأذان\n"
     "📿 <b>الأذكار</b> — أذكار الصباح والمساء كاملة ذكراً ذكراً بالعدّاد\n"
     "📖 <b>وردي من القرآن</b> — هدف يومي وتقدّم نحو الختمة\n"
@@ -203,28 +199,16 @@ async def profile_view(update: Update, context, args):
         return await _notif_view(q, uid)
 
     prof = await users.profile(uid)
-    pts = await users.points_of(uid)
-    rank = await users.rank_of(uid)
     year = catalog.node(prof.get("year"))
     spec = catalog.node(prof.get("spec"))
     w = prof.get("wilaya")
     wname = WILAYAS[int(w)][0] if w not in (None, "") and str(w).isdigit() and int(w) < len(WILAYAS) else "غير محددة"
-    badges = users.badges_of(prof)
-    streak = users.current_streak(prof)
-    best = int(prof.get("streak_best") or 0)
-    q_total, q_right = int(prof.get("q_total") or 0), int(prof.get("q_right") or 0)
-    quiz_line = (f"📝 أجبت <b>{q_total}</b> سؤالاً — الدقة <b>{round(q_right * 100 / q_total)}%</b>\n"
-                 if q_total else "")
-    streak_line = f"🔥 السلسلة: <b>{streak}</b> يوماً (الأفضل {best})\n" if best else ""
     text = (
         "👤 <b>ملفي</b>\n\n"
         f"📛 الاسم: <b>{esc(users.display_name(prof, 'غير محدد'))}</b>\n"
         f"🎓 السنة: <b>{esc(year['name']) if year else 'غير محددة'}</b>\n"
         f"📚 التخصص: <b>{esc(spec['name']) if spec else 'غير محدد'}</b>\n"
-        f"🕌 الولاية: <b>{esc(wname)}</b>\n\n"
-        f"⭐ النقاط: <b>{pts}</b>" + (f"  ·  🏅 الترتيب: <b>{rank}</b>" if rank else "") + "\n"
-        + quiz_line + streak_line
-        + (f"🎖️ {' '.join(esc(b) for b in badges)}" if badges else "")
+        f"🕌 الولاية: <b>{esc(wname)}</b>"
     )
     await safe_edit(q.message, text, kb(
         [("✏️ الاسم", "PF:name"), ("🎓 السنة والتخصص", "ON:start")],
@@ -343,62 +327,6 @@ async def calendar_view(update: Update, context, args):
     rows += [[(n, f"C:s:{i}")] for i, n in enumerate(names)]
     rows.append([("🏠 الرئيسية", "home")])
     await safe_edit(q.message, "🗓️ <b>التقويم الجامعي</b>\nاختر القسم:", kb(*rows))
-
-
-# ────────────────────────────────────────────────────────────────
-#  القاموس
-# ────────────────────────────────────────────────────────────────
-
-def _sorted_terms(t: dict):
-    return sorted(t.keys(), key=normalize_ar)
-
-
-async def terms_view(update: Update, context, args):
-    q = update.callback_query
-    t = await content.terms()
-    names = _sorted_terms(t)
-    sub = args[0] if args else "0"
-
-    if sub == "ask":
-        set_await(context, "term_search")
-        return await safe_edit(q.message, "🔍 اكتب المصطلح الذي تبحث عنه:", kb([("❌ إلغاء", "T:0")]))
-
-    if sub == "v":
-        name = names[int(args[1])] if int(args[1]) < len(names) else None
-        if not name:
-            return await q.answer("غير موجود")
-        return await safe_edit(q.message, f"📚 <b>{esc(name)}</b>\n\n{esc(t[name])}",
-                               kb([("⬅️ رجوع", "T:0"), ("🏠 الرئيسية", "home")]))
-
-    page = int(sub) if sub.isdigit() else 0
-    if not names:
-        return await safe_edit(q.message, "📚 <b>القاموس</b>\n\nلم يُضف أي مصطلح بعد.",
-                               kb([("🏠 الرئيسية", "home")]))
-    size = 16
-    btns = [(n[:30], f"T:v:{i}") for i, n in enumerate(names)][page * size:(page + 1) * size]
-    rows = pairs(btns, 2)
-    rows.append(pager_row("T:", page, len(names), size))
-    rows.append([("🔍 بحث", "T:ask"), ("🏠 الرئيسية", "home")])
-    await safe_edit(q.message, f"📚 <b>القاموس الفقهي</b> ({len(names)} مصطلحاً)", kb(*rows))
-
-
-@on_await("term_search")
-async def term_search_input(update: Update, context, state):
-    t = await content.terms()
-    names = _sorted_terms(t)
-    qn = normalize_ar(update.message.text)
-    hits = [(i, n) for i, n in enumerate(names) if qn in normalize_ar(n)]
-    if not hits:
-        hits = [(i, n) for i, n in enumerate(names) if qn in normalize_ar(t[n])]
-    if len(hits) == 1:
-        i, n = hits[0]
-        return await update.message.reply_text(f"📚 <b>{esc(n)}</b>\n\n{esc(t[n])}",
-                                               reply_markup=kb([("📚 القاموس", "T:0"), ("🏠 الرئيسية", "home")]))
-    rows = [[(n[:40], f"T:v:{i}")] for i, n in hits[:20]]
-    rows.append([("📚 القاموس", "T:0"), ("🏠 الرئيسية", "home")])
-    await update.message.reply_text(
-        f"🔍 {len(hits)} نتيجة:" if hits else "لا نتائج. جرّب كلمة أخرى، أو اسأل 🤖 المساعد الذكي.",
-        reply_markup=kb(*rows))
 
 
 # ────────────────────────────────────────────────────────────────
@@ -721,6 +649,6 @@ async def timetable_view(update: Update, context, args):
 
 ROUTES = {
     "home": home, "TT": timetable_view, "H": help_view, "noop": noop, "ON": onboard, "PF": profile_view,
-    "NT": notes_view, "C": calendar_view, "T": terms_view, "POLL": poll_vote,
+    "NT": notes_view, "C": calendar_view, "POLL": poll_vote,
     "MSG": contact, "FT": free_choice, "FAQ": faq_view, "CR": canned_reply,
 }
