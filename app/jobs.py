@@ -1,0 +1,119 @@
+# ================================================================
+#  jobs.py — المهام المجدولة (JobQueue)
+#  ─────────────────────────────────────────────────────────────
+#  • كل مهمة تُحجز بمفتاح في Redis (SET NX) فلا تُرسل مرتين حتى لو
+#    عمل نسختان من البوت لحظة إعادة النشر على Render.
+#  • الإرسال يحترم إعدادات الإشعارات لكل طالب.
+# ================================================================
+
+import logging
+from datetime import time as dtime
+
+from telegram.ext import Application, ContextTypes
+
+from . import config, users, content, backup, catalog
+from .storage import store
+from .content_data import AZKAR_MORNING, AZKAR_EVENING
+from .handlers.religious import ayah_of_day_text, dua_of_day_text
+from .handlers.admin import send_bulk
+from .ui import esc, kb
+
+log = logging.getLogger(__name__)
+
+
+async def _claim(key: str) -> bool:
+    """يحجز المهمة لهذا اليوم. يعيد False إن نُفّذت مسبقاً."""
+    try:
+        r = await store.set(store.k("sent", users.today(), key), "1", ex=3 * 86400, nx=True)
+        return r is not None
+    except Exception as e:
+        log.warning("claim %s failed: %s", key, e)
+        return False
+
+
+async def _daily(context: ContextTypes.DEFAULT_TYPE, key: str, text: str):
+    if not text or not await _claim(key):
+        return
+    targets = await users.audience(key)
+    ok, fail, dead = await send_bulk(context.bot, targets, text=text,
+                                     markup=kb([("🏠 الرئيسية", "home")]))
+    log.info("daily %s: ok=%s fail=%s dead=%s", key, ok, fail, dead)
+
+
+async def job_morning(context):
+    await _daily(context, "morning", AZKAR_MORNING)
+
+
+async def job_evening(context):
+    await _daily(context, "evening", AZKAR_EVENING)
+
+
+async def job_ayah(context):
+    await _daily(context, "ayah", ayah_of_day_text())
+
+
+async def job_dua(context):
+    await _daily(context, "dua", dua_of_day_text())
+
+
+async def _cal_section_text(name_part: str, title: str):
+    cal = await content.calendar()
+    for name, body in cal["sections"].items():
+        if name_part in name:
+            if not body or body.startswith("لم ي"):
+                return None
+            return f"{title}\n\n{esc(body)}"
+    return None
+
+
+async def job_wird(context):
+    await _daily(context, "wird", await _cal_section_text("ورد", "📖 <b>ورد اليوم</b>"))
+
+
+async def job_hadith(context):
+    await _daily(context, "hadith", await _cal_section_text("حديث", "📜 <b>حديث اليوم</b>"))
+
+
+async def job_exams(context):
+    """تذكير قبل الامتحان بأسبوع وبيوم."""
+    if not await _claim("exams"):
+        return
+    for e in await content.upcoming_exams():
+        if e["days"] not in (7, 1):
+            continue
+        when = "غداً ‼️" if e["days"] == 1 else "بعد أسبوع"
+        text = (f"⏳ <b>تذكير بامتحان</b>\n\n📝 <b>{esc(e['title'])}</b>\n📅 {e['date']} — {when}\n\n"
+                "وفّقك الله 🌿")
+        year = e.get("year") if catalog.node(e.get("year")) else None
+        targets = await users.audience("exams", year)
+        await send_bulk(context.bot, targets, text=text, markup=kb([("📚 دروسي", "N:root"), ("🏠 الرئيسية", "home")]))
+
+
+async def job_backup(context):
+    if not await _claim("backup"):
+        return
+    try:
+        bio, name, st = await backup.dump_file()
+        await context.bot.send_document(
+            config.ADMIN_CHAT_ID, bio, filename=name,
+            caption=f"💾 النسخة الاحتياطية الأسبوعية — {st['keys']} مفتاحاً، {st['size_kb']} KB\n"
+                    "احتفظوا بها؛ تُستعمل من /admin ← 💾 ← استرجاع.")
+    except Exception as e:
+        log.exception("weekly backup failed")
+        try:
+            await context.bot.send_message(config.ADMIN_CHAT_ID, f"⚠️ فشل النسخ الاحتياطي الأسبوعي: {esc(str(e)[:300])}")
+        except Exception:
+            pass
+
+
+def schedule(app: Application):
+    jq = app.job_queue
+    tz = config.TZ
+    daily = [
+        (job_morning, 7, 0), (job_ayah, 8, 0), (job_wird, 10, 0), (job_evening, 17, 0),
+        (job_exams, 19, 0), (job_hadith, 20, 0), (job_dua, 21, 0),
+    ]
+    for fn, h, m in daily:
+        jq.run_daily(fn, time=dtime(h, m, tzinfo=tz), name=fn.__name__)
+    # الجمعة 03:00 (في PTB: 0=الأحد ... 5=الجمعة)
+    jq.run_daily(job_backup, time=dtime(3, 0, tzinfo=tz), days=(5,), name="job_backup")
