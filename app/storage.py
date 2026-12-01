@@ -225,6 +225,18 @@ class MemoryBackend:
                 return None
             items = sorted(z.items(), key=lambda x: (x[1], x[0]), reverse=True)
             return [m for m, _ in items].index(a[1])
+        if cmd in ("ZCOUNT", "ZRANGEBYSCORE"):
+            z = self._get(a[0], _ZSet) or {}
+            lo = float("-inf") if a[1] == "-inf" else float(a[1])
+            hi = float("inf") if a[2] in ("+inf", "inf") else float(a[2])
+            items = sorted(((m, s) for m, s in z.items() if lo <= s <= hi), key=lambda x: (x[1], x[0]))
+            if cmd == "ZCOUNT":
+                return len(items)
+            if "LIMIT" in [x.upper() for x in a[3:]]:
+                i = [x.upper() for x in a].index("LIMIT")
+                off, cnt = int(a[i + 1]), int(a[i + 2])
+                items = items[off:off + cnt]
+            return [m for m, _ in items]
         if cmd == "ZCARD":
             return len(self._get(a[0], _ZSet) or {})
         if cmd == "ZREM":
@@ -410,6 +422,12 @@ class Store:
     async def zrevrange_withscores(self, key, start, stop):
         res = await self.raw("ZREVRANGE", key, start, stop, "WITHSCORES") or []
         return [(m, float(s)) for m, s in pairs_of(res)]
+
+    async def zcount(self, key, lo="-inf", hi="+inf") -> int:
+        return int(await self.raw("ZCOUNT", key, lo, hi) or 0)
+
+    async def zrangebyscore(self, key, lo="-inf", hi="+inf", offset=0, count=50) -> list:
+        return await self.raw("ZRANGEBYSCORE", key, lo, hi, "LIMIT", offset, count) or []
 
     async def zcard(self, key) -> int:
         return int(await self.raw("ZCARD", key) or 0)

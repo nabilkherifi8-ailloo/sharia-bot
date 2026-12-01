@@ -6,7 +6,7 @@ from telegram import Update, InlineKeyboardButton as Btn, InlineKeyboardMarkup a
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
-from .. import catalog, users, config
+from .. import catalog, users, config, content
 from ..catalog import CAT_ICON, CATS
 from ..common import set_await, on_await
 from ..ui import esc, kb, pager_row, safe_edit
@@ -56,6 +56,9 @@ async def browse(update: Update, context: ContextTypes.DEFAULT_TYPE, args):
                 frow.append(((("✅ " if cat == c else "") + lbl), f"N:{nid}:{c}"))
             rows.append(frow)
         rows.append(pager_row(f"N:{nid}:{cat}:", page, len(shown), PAGE))
+        nq = (await content.quiz_count_by_subj()).get(nid, 0)
+        if nq:
+            rows.append([(f"📝 اختبر نفسك في هذه المادة ({nq} ❓)", f"Q:go:s{nid}")])
         rows.append([("💬 اقترح درساً لهذه المادة", f"MSG:sug:{nid}")])
         rows.append([("⬅️ رجوع", parent_cb), ("🏠 الرئيسية", "home")])
         header = f"📖 <b>{esc(node['name'])}</b>\n<i>{esc(catalog.path_text(node['parent']))}</i>\n\n"

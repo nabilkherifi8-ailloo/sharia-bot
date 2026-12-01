@@ -38,8 +38,8 @@ def main_menu_kb(owner: bool):
         [("📚 إدارة الدروس", "A:n:root"), ("📝 الكويز", "A:q:0")],
         [("📢 إعلان للطلاب", "A:b"), ("🗳️ استطلاع", "A:p")],
         [("🗓️ التقويم والامتحانات", "A:c"), ("📚 القاموس", "A:t:0")],
-        [("📊 الإحصائيات", "A:s"), ("🗑️ سلة المحذوفات", "A:tr")],
-        [("📜 سجل العمليات", "A:log")],
+        [("📅 جداول المحاضرات", "A:tt"), ("📊 الإحصائيات", "A:s")],
+        [("🗑️ سلة المحذوفات", "A:tr"), ("📜 سجل العمليات", "A:log")],
     ]
     if owner:
         rows.append([("💾 نسخة احتياطية", "A:bk"), ("👥 المشرفون", "A:ad")])
@@ -628,11 +628,15 @@ async def a_poll_close(update, context, args):
 async def a_quiz(update, context, args):
     page = int(args[0]) if args and args[0].isdigit() else 0
     items = await content.quiz_items()
-    rows = [[(f"{i + 1}. {it['q'][:45]}", f"A:qv:{it['id']}")]
+    rows = [[(f"{i + 1}. {'📚 ' if it.get('subj') else ''}{it['q'][:42]}", f"A:qv:{it['id']}")]
             for i, it in enumerate(items)][page * 10:(page + 1) * 10]
     rows.append(pager_row("A:q:", page, len(items), 10))
-    rows.append([("➕ سؤال جديد", "A:qa"), ("🛠️ اللوحة", "A:home")])
-    await safe_edit(update.callback_query.message, f"📝 <b>بنك الأسئلة</b> ({len(items)})", kb(*rows))
+    rows.append([("➕ سؤال واحد", "A:qa"), ("📥 إضافة جماعية", "A:qb")])
+    rows.append([("🛠️ اللوحة", "A:home")])
+    linked = sum(1 for it in items if it.get("subj"))
+    await safe_edit(update.callback_query.message,
+                    f"📝 <b>بنك الأسئلة</b> ({len(items)})\n📚 مربوطة بمواد: {linked}  ·  🌐 عامة: {len(items) - linked}",
+                    kb(*rows))
 
 
 async def a_quiz_view(update, context, args):
@@ -643,8 +647,11 @@ async def a_quiz_view(update, context, args):
     text = f"❓ <b>{esc(it['q'])}</b>\n\n{ch}\n\n⭐ {it.get('points', 1)} نقطة"
     if it.get("explain"):
         text += f"\n💡 {esc(it['explain'])}"
+    subj = catalog.node(it.get("subj"))
+    text += f"\n📚 {esc(catalog.path_text(subj['id']))}" if subj else "\n🌐 سؤال عام"
     await safe_edit(update.callback_query.message, text,
-                    kb([("🗑️ حذف", f"A:qx:{it['id']}"), ("⬅️ رجوع", "A:q:0")]))
+                    kb([("📚 تغيير المادة", f"A:qm:{it['id']}")],
+                       [("🗑️ حذف", f"A:qx:{it['id']}"), ("⬅️ رجوع", "A:q:0")]))
 
 
 async def a_quiz_delete(update, context, args):
@@ -716,13 +723,115 @@ async def a_quiz_skip_explain(update, context, args):
 
 
 async def _quiz_save(update, context, explain):
-    qd = context.user_data.pop("qd", None)
+    qd = context.user_data.get("qd")
     if not qd or "points" not in qd:
         return await update.effective_message.reply_text("⚠️ انتهت الصلاحية، ابدأ من جديد.")
-    qid = await content.quiz_add({**qd, "explain": explain})
-    await _audit(update, f"أضاف سؤال كويز: {qd['q'][:50]}")
-    await update.effective_message.reply_text(
-        f"✅ حُفظ السؤال #{qid}", reply_markup=kb([("➕ سؤال آخر", "A:qa"), ("📝 بنك الأسئلة", "A:q:0")]))
+    qd["explain"] = explain
+    context.user_data["qpick"] = {"mode": "single"}
+    t, k = _subject_picker("root", "single")
+    await update.effective_message.reply_text(t, reply_markup=k)
+
+
+# ── اختيار المادة لسؤال واحد / إضافة جماعية / تغيير مادة سؤال ──
+
+_PICK_TITLE = {
+    "single": "📚 <b>اربط السؤال بمادة</b> (ليظهر في «اختبار في مادة»)، أو اجعله عاماً:",
+    "bulk": "📥 <b>الإضافة الجماعية</b> — اختر المادة التي ستُربط بها الأسئلة:",
+    "move": "📚 اختر المادة الجديدة لهذا السؤال:",
+}
+
+
+def _subject_picker(nid, mode):
+    node = None if nid == "root" else catalog.node(nid)
+    rows = []
+    for k in catalog.children(nid):
+        if k["kind"] == "subj":
+            rows.append([(f"✅ {k['name']}", f"A:qss:{k['id']}")])
+        else:
+            rows.append([(f"▶️ {k['name']}", f"A:qpk:{k['id']}")])
+    rows.append([("🌐 سؤال عام (بلا مادة)", "A:qss:g")])
+    back = "A:q:0" if node is None else (f"A:qpk:{node['parent']}" if node.get("parent") else "A:qpk:root")
+    rows.append([("⬅️ رجوع", back), ("❌ إلغاء", "A:q:0")])
+    where = f"\n<i>{esc(catalog.path_text(nid))}</i>" if node else ""
+    return _PICK_TITLE.get(mode, "") + where, kb(*rows)
+
+
+async def a_quiz_pick_nav(update, context, args):
+    pick = context.user_data.get("qpick")
+    if not pick:
+        return await update.callback_query.answer("انتهت الصلاحية")
+    t, k = _subject_picker(args[0], pick["mode"])
+    await safe_edit(update.callback_query.message, t, k)
+
+
+async def a_quiz_pick_select(update, context, args):
+    pick = context.user_data.pop("qpick", None)
+    q = update.callback_query
+    if not pick:
+        return await q.answer("انتهت الصلاحية")
+    subj = None if args[0] == "g" else args[0]
+    label = esc(catalog.path_text(subj)) if subj else "🌐 عام"
+    if pick["mode"] == "single":
+        qd = context.user_data.pop("qd", None)
+        if not qd or "points" not in qd:
+            return await q.answer("انتهت الصلاحية")
+        if subj:
+            qd["subj"] = subj
+        qid = await content.quiz_add(qd)
+        await _audit(update, f"أضاف سؤال كويز: {qd['q'][:50]}")
+        return await safe_edit(q.message, f"✅ حُفظ السؤال #{qid}\n{label}",
+                               kb([("➕ سؤال آخر", "A:qa"), ("📝 بنك الأسئلة", "A:q:0")]))
+    if pick["mode"] == "move":
+        await content.quiz_update(pick["qid"], subj=subj)
+        await q.answer("✅ تم")
+        return await a_quiz_view(update, context, [str(pick["qid"])])
+    # bulk
+    set_await(context, "a_quiz_bulk", subj=subj)
+    await safe_edit(q.message,
+                    f"📥 <b>إضافة جماعية</b> ← {label}\n\n"
+                    "أرسل الأسئلة في رسالة واحدة (أو عدة رسائل). <b>كل سؤال كتلة يفصلها سطر فارغ:</b>\n\n"
+                    "<code>ما حكم الوضوء لصحة الصلاة؟\n"
+                    "- سنة\n"
+                    "+ فرض وشرط لصحتها\n"
+                    "- مستحب\n"
+                    "? لقوله تعالى: إذا قمتم إلى الصلاة...\n"
+                    "* 2\n\n"
+                    "السؤال الثاني...\n"
+                    "+ الصحيح\n"
+                    "- خطأ</code>\n\n"
+                    "• <b>+</b> قبل الإجابة الصحيحة، <b>-</b> قبل الخاطئة (2 إلى 6 خيارات)\n"
+                    "• <b>?</b> شرح اختياري  ·  <b>*</b> النقاط اختيارية (الافتراضي 2)",
+                    _cancel_kb("A:q:0"))
+
+
+async def a_quiz_bulk_start(update, context, args):
+    context.user_data["qpick"] = {"mode": "bulk"}
+    t, k = _subject_picker("root", "bulk")
+    await safe_edit(update.callback_query.message, t, k)
+
+
+async def a_quiz_move(update, context, args):
+    context.user_data["qpick"] = {"mode": "move", "qid": int(args[0])}
+    t, k = _subject_picker("root", "move")
+    await safe_edit(update.callback_query.message, t, k)
+
+
+@on_await("a_quiz_bulk", admin=True)
+async def a_quiz_bulk_input(update: Update, context, state):
+    good, errors = content.parse_bulk_quiz(update.message.text)
+    subj = state.get("subj")
+    if subj:
+        for g in good:
+            g["subj"] = subj
+    n = await content.quiz_add_many(good) if good else 0
+    if n:
+        await _audit(update, f"أضاف {n} سؤالاً دفعة واحدة")
+    set_await(context, "a_quiz_bulk", subj=subj)  # يبقى جاهزاً لرسالة أخرى
+    text = f"✅ أُضيف <b>{n}</b> سؤالاً."
+    if errors:
+        text += "\n\n⚠️ <b>لم يُضف:</b>\n" + "\n".join(esc(e) for e in errors[:15])
+    text += "\n\nيمكنك إرسال دفعة أخرى، أو اضغط إنهاء."
+    await update.message.reply_text(text, reply_markup=kb([("✅ إنهاء", "A:q:0")]))
 
 
 # ════════════════════════════════════════════════════════════════
@@ -843,6 +952,89 @@ async def a_exam_delete(update, context, args):
     await content.exam_delete(int(args[0]))
     await update.callback_query.answer("🗑️ حُذف")
     await a_cal(update, context, [])
+
+
+# ════════════════════════════════════════════════════════════════
+#  جداول المحاضرات
+# ════════════════════════════════════════════════════════════════
+
+TT_HELP = ("أرسل الجدول، <b>كل حصة في سطر</b>:\n"
+           "<code>اليوم | البداية-النهاية | المادة | القاعة | الأستاذ</code>\n\n"
+           "<i>مثال:</i>\n<code>الأحد | 08:00-09:30 | فقه العبادات | المدرج 2 | أ. بن علي\n"
+           "الأحد | 09:45-11:15 | أصول الفقه\n"
+           "الإثنين | 8h-9h30 | علوم القرآن | قاعة 5</code>\n\n"
+           "القاعة والأستاذ اختياريان. الإرسال <b>يستبدل</b> الجدول الحالي كله.")
+
+
+async def a_tt(update, context, args):
+    clear_await(context)
+    tt = await content.timetable_all()
+    rows = [[(f"📅 {catalog.path_text(nid)[-45:]} · {len(v)} حصة", f"A:tte:{nid}")]
+            for nid, v in tt.items() if catalog.node(nid)]
+    rows.append([("➕ جدول جديد / تعديل", "A:ttn:root")])
+    rows.append([("🛠️ اللوحة", "A:home")])
+    await safe_edit(update.callback_query.message,
+                    "📅 <b>جداول المحاضرات</b>\n\nلكل تخصص جدوله (أو جدول واحد للسنة كلها). "
+                    "يرى الطالب جدول تخصصه، وإن لم يوجد فجدول سنته، ويصله تذكير صباحي بمحاضرات اليوم.",
+                    kb(*rows))
+
+
+async def a_tt_nav(update, context, args):
+    """اختيار السنة ثم التخصص."""
+    nid = args[0]
+    node = None if nid == "root" else catalog.node(nid)
+    rows = []
+    if node is None:
+        rows += [[(f"▶️ {y['name']}", f"A:ttn:{y['id']}")] for y in catalog.children("root")]
+        back = "A:tt"
+        title = "📅 اختر السنة:"
+    else:
+        rows.append([(f"📅 جدول واحد لكل {node['name']}", f"A:tte:{nid}")])
+        rows += [[(f"📅 {s['name']}", f"A:tte:{s['id']}")] for s in catalog.children(nid)]
+        back = "A:ttn:root"
+        title = f"📅 <b>{esc(node['name'])}</b>\nاختر التخصص:"
+    rows.append([("⬅️ رجوع", back)])
+    await safe_edit(update.callback_query.message, title, kb(*rows))
+
+
+async def a_tt_edit(update, context, args):
+    nid = args[0]
+    if not catalog.node(nid):
+        return await update.callback_query.answer("غير موجود")
+    tt = await content.timetable_all()
+    cur = tt.get(nid, [])
+    set_await(context, "a_tt", nid=nid)
+    lines = [f"📅 <b>{esc(catalog.path_text(nid))}</b>\n"]
+    if cur:
+        lines.append("<b>الجدول الحالي</b> (انسخه وعدّله ثم أرسله):\n<code>" + "\n".join(
+            esc(" | ".join(x for x in (content.DAYS[e["day"]], e["start"] + ("-" + e["end"] if e["end"] else ""),
+                                       e["subj"], e.get("room", ""), e.get("prof", "")) if x)) for e in cur) + "</code>\n")
+    lines.append(TT_HELP)
+    rows = [[("🗑️ حذف هذا الجدول", f"A:ttx:{nid}")]] if cur else []
+    rows.append([("⬅️ رجوع", "A:tt")])
+    await safe_edit(update.callback_query.message, "\n".join(lines), kb(*rows))
+
+
+@on_await("a_tt", admin=True)
+async def a_tt_input(update: Update, context, state):
+    nid = state["nid"]
+    good, bad = content.parse_timetable(update.message.text)
+    if not good:
+        set_await(context, "a_tt", nid=nid)
+        return await update.message.reply_text("⚠️ لم أفهم أي سطر.\n\n" + TT_HELP)
+    await content.timetable_set(nid, good)
+    await _audit(update, f"حدّث جدول {catalog.path_text(nid)} ({len(good)} حصة)")
+    text = f"✅ حُفظ الجدول: <b>{len(good)}</b> حصة."
+    if bad:
+        text += "\n\n⚠️ أسطر لم تُفهم (تجاهلتها):\n" + "\n".join(esc(b) for b in bad[:10])
+    await update.message.reply_text(text, reply_markup=kb([("📅 الجداول", "A:tt")]))
+
+
+async def a_tt_delete(update, context, args):
+    await content.timetable_set(args[0], [])
+    await _audit(update, f"حذف جدول {catalog.path_text(args[0])}")
+    await update.callback_query.answer("🗑️ حُذف")
+    await a_tt(update, context, [])
 
 
 # ════════════════════════════════════════════════════════════════
@@ -1108,6 +1300,9 @@ SUBS = {
     # الكويز
     "q": a_quiz, "qv": a_quiz_view, "qx": a_quiz_delete, "qxok": a_quiz_delete_ok,
     "qa": a_quiz_add, "qc": a_quiz_correct, "qp": a_quiz_points, "qe": a_quiz_skip_explain,
+    "qb": a_quiz_bulk_start, "qm": a_quiz_move, "qpk": a_quiz_pick_nav, "qss": a_quiz_pick_select,
+    # جداول المحاضرات
+    "tt": a_tt, "ttn": a_tt_nav, "tte": a_tt_edit, "ttx": a_tt_delete,
     # التقويم
     "c": a_cal, "cs": a_cal_section, "cd": a_cal_delete, "cn": a_cal_new,
     "ce": a_exam_new, "cey": a_exam_year, "cx": a_exam_delete,

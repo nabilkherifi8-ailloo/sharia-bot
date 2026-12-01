@@ -31,7 +31,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await users.add_user(uid)
     prof = await users.profile(uid)
     await catalog.load()
-    if not prof.get("onboarded") and catalog.children("root"):
+    # من حدّد سنته سابقاً (في النسخة القديمة مثلاً) لا يُعاد له الترحيب
+    if not prof.get("onboarded") and not catalog.node(prof.get("year")) and catalog.children("root"):
         return await update.message.reply_text(*_onboard_year_view(first=True))
     text, markup = await home_view(uid)
     await update.message.reply_text(text, reply_markup=markup)
@@ -56,8 +57,11 @@ HELP = (
     "🔍 <b>بحث</b> — ابحث عن أي درس بالاسم، أو اكتب /search كلمة\n"
     "🆕 <b>الجديد</b> — ما أضيف في آخر أسبوعين\n"
     "⭐ <b>المفضلة</b> — اضغط ☆ تحت أي درس لحفظه\n"
-    "📝 <b>اختبار قصير</b> — أسئلة مع نقاط وإنجازات\n"
-    "🏆 <b>الترتيب</b> — لوحة المتصدرين\n"
+    "📝 <b>الاختبارات</b> — أسئلة من سنتك أو حسب المادة، مع نقاط وإنجازات\n"
+    "🔁 <b>مراجعة أخطائي</b> — ما أخطأت فيه يعود إليك بعد 1 ثم 3 ثم 7 ثم 16 يوماً حتى تتقنه\n"
+    "🔥 <b>السلسلة</b> — أجب يومياً عن سؤال واحد على الأقل لتحافظ عليها\n"
+    "🏆 <b>الترتيب</b> — تحدي الأسبوع (يبدأ كل أحد)، والكل، وسنتك\n"
+    "📅 <b>جدول المحاضرات</b> — جدول تخصصك وتذكير صباحي بمحاضرات اليوم\n"
     "🤖 <b>المساعد الذكي</b> — اسأل في الفقه والأصول والحديث والتفسير\n"
     "🕌 <b>الصلاة</b> — مواقيت ولايتك (58 ولاية)\n"
     "🗓️ <b>التقويم</b> — الامتحانات والعطل مع العدّ التنازلي\n"
@@ -201,6 +205,12 @@ async def profile_view(update: Update, context, args):
     w = prof.get("wilaya")
     wname = WILAYAS[int(w)][0] if w not in (None, "") and str(w).isdigit() and int(w) < len(WILAYAS) else "غير محددة"
     badges = users.badges_of(prof)
+    streak = users.current_streak(prof)
+    best = int(prof.get("streak_best") or 0)
+    q_total, q_right = int(prof.get("q_total") or 0), int(prof.get("q_right") or 0)
+    quiz_line = (f"📝 أجبت <b>{q_total}</b> سؤالاً — الدقة <b>{round(q_right * 100 / q_total)}%</b>\n"
+                 if q_total else "")
+    streak_line = f"🔥 السلسلة: <b>{streak}</b> يوماً (الأفضل {best})\n" if best else ""
     text = (
         "👤 <b>ملفي</b>\n\n"
         f"📛 الاسم: <b>{esc(users.display_name(prof, 'غير محدد'))}</b>\n"
@@ -208,6 +218,7 @@ async def profile_view(update: Update, context, args):
         f"📚 التخصص: <b>{esc(spec['name']) if spec else 'غير محدد'}</b>\n"
         f"🕌 الولاية: <b>{esc(wname)}</b>\n\n"
         f"⭐ النقاط: <b>{pts}</b>" + (f"  ·  🏅 الترتيب: <b>{rank}</b>" if rank else "") + "\n"
+        + quiz_line + streak_line
         + (f"🎖️ {' '.join(esc(b) for b in badges)}" if badges else "")
     )
     await safe_edit(q.message, text, kb(
@@ -548,8 +559,61 @@ async def admin_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text(f"⚠️ تعذّر إرسال الرد: {esc(str(e)[:200])}")
 
 
+# ────────────────────────────────────────────────────────────────
+#  جدول المحاضرات
+# ────────────────────────────────────────────────────────────────
+
+def lecture_line(e, now_hm=None) -> str:
+    t = e["start"] + (f"–{e['end']}" if e.get("end") else "")
+    extra = " · ".join(x for x in (e.get("room"), e.get("prof")) if x)
+    mark = ""
+    if now_hm:
+        if e.get("end") and e["start"] <= now_hm < e["end"]:
+            mark = " 🟢 الآن"
+        elif (e.get("end") or e["start"]) <= now_hm:
+            mark = " ✔️"
+    return f"🕘 <code>{t}</code> <b>{esc(e['subj'])}</b>{mark}" + (f"\n      <i>{esc(extra)}</i>" if extra else "")
+
+
+async def timetable_view(update: Update, context, args):
+    q = update.callback_query
+    await catalog.load()
+    prof = await users.profile(update.effective_user.id)
+    nid, tt = await content.timetable_for([prof.get("spec"), prof.get("year")])
+    sub = args[0] if args else "t"
+    if not prof.get("year"):
+        return await safe_edit(q.message, "📅 حدّد سنتك وتخصصك أولاً لأعرض جدولك.",
+                               kb([("🎓 حدّد سنتك", "ON:start")], [("🏠 الرئيسية", "home")]))
+    if not tt:
+        return await safe_edit(q.message, "📅 لم يُضف جدول المحاضرات لتخصصك بعد.\n"
+                               "<i>يمكنك تنبيه المشرفين من «💬 راسل المشرفين».</i>",
+                               kb([("🏠 الرئيسية", "home")]))
+    days = content.DAYS
+    ti = content.today_index()
+    head = f"📅 <b>جدول المحاضرات</b>\n<i>{esc(catalog.path_text(nid))}</i>\n"
+    if sub == "w":
+        lines = [head]
+        for d in range(7):
+            ent = [e for e in tt if e["day"] == d]
+            if ent:
+                lines.append(f"\n<b>{'👉 ' if d == ti else ''}{days[d]}</b>")
+                lines += [lecture_line(e) for e in ent]
+        text = "\n".join(lines)
+        nav = [("📍 اليوم", "TT:t")]
+    else:
+        d = int(args[1]) if len(args) > 1 and args[1].isdigit() else ti
+        ent = [e for e in tt if e["day"] == d]
+        now_hm = datetime.now(config.TZ).strftime("%H:%M") if d == ti else None
+        label = "اليوم" if d == ti else ("غداً" if d == (ti + 1) % 7 else "")
+        lines = [head, f"<b>{days[d]}</b>" + (f" ({label})" if label else "")]
+        lines += [lecture_line(e, now_hm) for e in ent] or ["لا محاضرات 🌿"]
+        text = "\n".join(lines)
+        nav = [("◀️", f"TT:d:{(d - 1) % 7}"), ("📍 اليوم", "TT:t"), ("▶️", f"TT:d:{(d + 1) % 7}")]
+    await safe_edit(q.message, text, kb(nav, [("🗓️ الأسبوع كاملاً", "TT:w")], [("🏠 الرئيسية", "home")]))
+
+
 ROUTES = {
-    "home": home, "H": help_view, "noop": noop, "ON": onboard, "PF": profile_view,
+    "home": home, "TT": timetable_view, "H": help_view, "noop": noop, "ON": onboard, "PF": profile_view,
     "NT": notes_view, "C": calendar_view, "T": terms_view, "POLL": poll_vote,
     "MSG": contact, "FT": free_choice,
 }

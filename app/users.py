@@ -5,7 +5,7 @@
 import json
 import time
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .storage import store
 from . import config
@@ -22,6 +22,9 @@ NOTIF_TYPES = {
     "dua": "🤲 دعاء اليوم (21:00)",
     "lessons": "📚 الدروس الجديدة",
     "exams": "⏳ تذكير الامتحانات",
+    "timetable": "📅 محاضرات اليوم (07:15)",
+    "review": "🔁 تذكير مراجعة الأخطاء (18:30)",
+    "weekly": "🏆 نتائج التحدي الأسبوعي",
 }
 
 ACHIEVEMENTS = [
@@ -49,6 +52,9 @@ def K_DL(): return store.k("downloads")
 def K_NOTES(uid): return store.k("notes", uid)
 def K_ADMINS(): return store.k("admins")
 def K_DAU(day): return store.k("dau", day)
+def K_WPTS(week): return store.k("wpts", week)
+def K_REVIEW(uid): return store.k("review", uid)
+def K_RBOX(uid): return store.k("rbox", uid)
 
 
 def today() -> str:
@@ -206,6 +212,99 @@ async def add_points(uid: int, pts: int) -> tuple[int, list[str]]:
         badges.update(new)
         await set_profile(uid, badges=json.dumps(sorted(badges), ensure_ascii=False))
     return total, new
+
+
+def week_key(day=None) -> str:
+    """مفتاح الأسبوع الدراسي: تاريخ يوم الأحد الذي بدأ به."""
+    d = day or datetime.now(config.TZ).date()
+    start = d - timedelta(days=(d.weekday() + 1) % 7)
+    return start.isoformat()
+
+
+async def record_answer(uid: int, right: bool, pts: int) -> dict:
+    """يسجّل إجابة: النقاط الكلية والأسبوعية، الإحصاءات، وسلسلة الأيام.
+    يعيد {"total", "new_badges", "streak", "streak_up"}."""
+    wk = K_WPTS(week_key())
+    cmds = [["HINCRBY", K_USER(uid), "q_total", 1]]
+    if right:
+        cmds += [["HINCRBY", K_USER(uid), "q_right", 1],
+                 ["ZINCRBY", wk, pts, uid], ["EXPIRE", wk, 60 * 86400]]
+    await store.pipe(cmds)
+    total, new = (await add_points(uid, pts)) if right and pts else (await points_of(uid), [])
+
+    # سلسلة الأيام المتتالية (تُحسب بأي إجابة، صحيحة أو خاطئة)
+    prof = await profile(uid)
+    d = datetime.now(config.TZ).date()
+    last = prof.get("streak_day")
+    streak = int(prof.get("streak") or 0)
+    up = False
+    if last != d.isoformat():
+        streak = streak + 1 if last == (d - timedelta(days=1)).isoformat() else 1
+        best = max(streak, int(prof.get("streak_best") or 0))
+        await set_profile(uid, streak=streak, streak_day=d.isoformat(), streak_best=best)
+        up = True
+    return {"total": total, "new_badges": new, "streak": streak, "streak_up": up}
+
+
+def current_streak(prof: dict) -> int:
+    """السلسلة تبقى قائمة إن أجاب اليوم أو أمس، وإلا فهي صفر."""
+    d = datetime.now(config.TZ).date()
+    if prof.get("streak_day") in (d.isoformat(), (d - timedelta(days=1)).isoformat()):
+        return int(prof.get("streak") or 0)
+    return 0
+
+
+async def weekly_board(n=10, week=None):
+    return await store.zrevrange_withscores(K_WPTS(week or week_key()), 0, n - 1)
+
+
+async def weekly_points(uid, week=None) -> int:
+    return int(await store.zscore(K_WPTS(week or week_key()), uid) or 0)
+
+
+# ────────────────────────────────────────────────────────────────
+#  المراجعة الذكية (نظام لايتنر): الخطأ يعود بعد 1 ثم 3 ثم 7 ثم 16 يوماً
+# ────────────────────────────────────────────────────────────────
+
+REVIEW_DAYS = [1, 3, 7, 16]
+
+
+async def review_wrong(uid, qid):
+    import time as _t
+    await store.pipe([["ZADD", K_REVIEW(uid), int(_t.time()) + REVIEW_DAYS[0] * 86400, qid],
+                      ["HSET", K_RBOX(uid), qid, 0]])
+
+
+async def review_right(uid, qid) -> str | None:
+    """يرقّي السؤال إن كان في المراجعة. يعيد: None (ليس فيها)، "next"، أو "done"."""
+    import time as _t
+    box = await store.hget(K_RBOX(uid), qid)
+    if box is None:
+        return None
+    box = int(box) + 1
+    if box >= len(REVIEW_DAYS):
+        await store.pipe([["ZREM", K_REVIEW(uid), qid], ["HDEL", K_RBOX(uid), qid]])
+        return "done"
+    await store.pipe([["ZADD", K_REVIEW(uid), int(_t.time()) + REVIEW_DAYS[box] * 86400, qid],
+                      ["HSET", K_RBOX(uid), qid, box]])
+    return "next"
+
+
+async def review_due(uid, limit=50) -> list[int]:
+    import time as _t
+    return [int(x) for x in await store.zrangebyscore(K_REVIEW(uid), "-inf", int(_t.time()), 0, limit)]
+
+
+async def review_counts(uid) -> tuple[int, int]:
+    """(المستحق الآن، الكل في المراجعة)."""
+    import time as _t
+    res = await store.pipe([["ZCOUNT", K_REVIEW(uid), "-inf", int(_t.time())],
+                            ["ZCARD", K_REVIEW(uid)]])
+    return int(res[0] or 0), int(res[1] or 0)
+
+
+async def review_forget(uid, qid):
+    await store.pipe([["ZREM", K_REVIEW(uid), qid], ["HDEL", K_RBOX(uid), qid]])
 
 
 async def points_of(uid: int) -> int:

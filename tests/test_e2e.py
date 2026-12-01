@@ -10,6 +10,7 @@ import time
 import asyncio
 import hashlib
 import itertools
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
 
 os.environ["BOT_TOKEN"] = "123456:TEST"
@@ -263,6 +264,10 @@ async def main():
     check((await content.lookup_message(777))["s"] == STUDENT, "ربط رسائل المشرفين انتقل")
     check(await migrate_again_is_noop(), "الترحيل لا يتكرر")
 
+    print("\n🧑‍🎓 الطالب القديم لا يُعاد له الترحيب")
+    await send(app, STUDENT, "/start")
+    check("في أي سنة" not in fake.sent_to(STUDENT)[-1]["text"], "الطالب الذي حدّد سنته سابقاً يرى الرئيسية مباشرة")
+
     print("\n🧑‍🎓 الطالب الجديد (الترحيب)")
     fake.reset()
     await send(app, NEWBIE, "/start")
@@ -410,11 +415,97 @@ async def main():
     await click(app, OWNER, "A:qc:0")
     await click(app, OWNER, "A:qp:3")
     await send(app, OWNER, "حديث عائشة في البخاري")
+    fiqh = next(n for n in catalog.doc()["nodes"].values() if n["name"] == "فقه العبادات 1")
+    await click(app, OWNER, f"A:qpk:{catalog.path_nodes(fiqh['id'])[0]['id']}")
+    await click(app, OWNER, f"A:qss:{fiqh['id']}")
     qs = await content.quiz_items()
-    check(qs[-1]["q"] == "ما أول ما نزل؟" and qs[-1]["points"] == 3 and qs[-1]["explain"], "السؤال حُفظ كاملاً")
+    check(qs[-1]["q"] == "ما أول ما نزل؟" and qs[-1]["points"] == 3 and qs[-1]["explain"]
+          and qs[-1].get("subj") == fiqh["id"], "السؤال حُفظ كاملاً ومربوطاً بالمادة")
+
+    print("\n📥 إضافة أسئلة جماعية")
+    n0 = len(await content.quiz_items())
+    await click(app, OWNER, "A:qb")
+    await click(app, OWNER, f"A:qss:{fiqh['id']}")
+    fake.reset()
+    await send(app, OWNER, "ما فرائض الوضوء عند المالكية؟\n- أربع\n+ سبع\n- عشر\n? النية والدلك والفور...\n\n"
+                           "حكم النية في الوضوء\n+ فرض\n- سنة\n* 3\n\nسؤال بلا إجابة صحيحة\n- أ\n- ب")
+    qs = await content.quiz_items()
+    check(len(qs) == n0 + 2 and qs[-1]["points"] == 3 and all(q.get("subj") == fiqh["id"] for q in qs[-2:]),
+          "أُضيف سؤالان مربوطان بالمادة")
+    check("لم يُضف" in fake.sent_to(OWNER)[-1]["text"], "السؤال الناقص رُفض مع بيان السبب")
+    await send(app, OWNER, "سؤال رابع\n+ نعم\n- لا")
+    check(len(await content.quiz_items()) == n0 + 3, "يبقى جاهزاً لدفعة أخرى")
+    await click(app, OWNER, "A:q:0")
+
+    print("\n🎯 الكويز حسب المادة والمراجعة الذكية")
+    fake.reset()
+    await click(app, STUDENT, "Q:menu")
+    check("اختبار في مادة" in json.dumps(fake.sent_to(STUDENT)[-1]["reply_markup"], ensure_ascii=False), "قائمة الاختبارات")
+    await click(app, STUDENT, "Q:subj:0")
+    check(f"Q:go:s{fiqh['id']}" in json.dumps(fake.sent_to(STUDENT)[-1]["reply_markup"]), "المادة تظهر في القائمة")
+    await click(app, STUDENT, f"Q:go:s{fiqh['id']}")
+    qmsg = fake.sent_to(STUDENT)[-1]
+    ans = [d for d in buttons_of(qmsg) if d.startswith("Q:a:")]
+    qid = int(ans[0].split(":")[2])
+    item = await content.quiz_get(qid)
+    check(item.get("subj") == fiqh["id"], "السؤال من المادة المختارة")
+    wrong = next(d for d in ans if int(d.split(":")[3]) != item["answer"])
+    wk0 = await users.weekly_points(STUDENT)
+    await click(app, STUDENT, wrong)
+    due, total = await users.review_counts(STUDENT)
+    check(total >= 1 and due == 0, "الخطأ دخل المراجعة (يستحق غداً لا الآن)")
+    await store.raw("ZADD", users.K_REVIEW(STUDENT), 0, qid)  # نجعله مستحقاً الآن
+    await send(app, STUDENT, "/start")
+    check("للمراجعة" in fake.sent_to(STUDENT)[-1]["text"], "الرئيسية تنبّه للمراجعة المستحقة")
+    await click(app, STUDENT, "Q:go:r")
+    rmsg = fake.sent_to(STUDENT)[-1]
+    rans = [d for d in buttons_of(rmsg) if d.startswith("Q:a:")]
+    check(rans and int(rans[0].split(":")[2]) == qid, "المراجعة تعرض السؤال الذي أخطأ فيه")
+    right = next(d for d in rans if int(d.split(":")[3]) == item["answer"])
+    await click(app, STUDENT, right)
+    check(await store.hget(users.K_RBOX(STUDENT), qid) == "1", "الإجابة الصحيحة رقّته للصندوق التالي (3 أيام)")
+    check(await users.weekly_points(STUDENT) == wk0 + 1, "المراجعة تعطي نقطة واحدة وتُحسب أسبوعياً")
+    for _ in range(3):
+        await users.review_right(STUDENT, qid)
+    check(await store.hget(users.K_RBOX(STUDENT), qid) is None, "بعد 4 مراجعات صحيحة يخرج من المراجعة")
+    await click(app, STUDENT, "Q:go:r")
+    check("لا أسئلة مستحقة" in fake.sent_to(STUDENT)[-1]["text"], "رسالة إتمام المراجعة")
+
+    print("\n🔥 السلسلة")
+    from datetime import timedelta as _td
+    y = (datetime.now(config.TZ).date() - _td(days=1)).isoformat()
+    await users.set_profile(STUDENT2, streak=4, streak_day=y, streak_best=4)
+    r = await users.record_answer(STUDENT2, False, 0)
+    check(r["streak"] == 5 and r["streak_up"], "إجابة اليوم بعد أمس ترفع السلسلة إلى 5")
+    r = await users.record_answer(STUDENT2, True, 2)
+    check(r["streak"] == 5 and not r["streak_up"], "إجابة ثانية في نفس اليوم لا تضاعفها")
+    old = (datetime.now(config.TZ).date() - _td(days=3)).isoformat()
+    await users.set_profile(STUDENT2, streak_day=old)
+    check(users.current_streak(await users.profile(STUDENT2)) == 0, "تنقطع السلسلة بعد غياب يومين")
+
+    print("\n📅 جدول المحاضرات")
+    from app.content import DAYS, today_index
+    spec_id = (await users.profile(STUDENT))["spec"]
+    await click(app, OWNER, "A:tt")
+    await click(app, OWNER, f"A:tte:{spec_id}")
+    tday = DAYS[today_index()]
+    fake.reset()
+    await send(app, OWNER, f"{tday} | 08:00-09:30 | فقه العبادات | المدرج 2 | أ. بن علي\n"
+                           f"{tday} | 10h-11h30 | أصول الفقه\nسطر غير مفهوم")
+    tt = (await content.timetable_all()).get(spec_id, [])
+    check(len(tt) == 2, "حُفظت حصتان")
+    check("لم تُفهم" in fake.sent_to(OWNER)[-1]["text"], "السطر الخاطئ أُبلغ عنه")
+    await click(app, STUDENT, "TT:t")
+    t = fake.sent_to(STUDENT)[-1]["text"]
+    check("فقه العبادات" in t and "المدرج 2" in t, "الطالب يرى محاضرات اليوم")
+    await click(app, STUDENT, "TT:w")
+    check(tday in fake.sent_to(STUDENT)[-1]["text"], "عرض الأسبوع")
+    await click(app, NEWBIE, "TT:t")
+    check("فقه العبادات" in fake.sent_to(NEWBIE)[-1]["text"], "طالب نفس التخصص يرى الجدول")
+    await click(app, OWNER, f"A:tte:{spec_id}")
+    check("الجدول الحالي" in fake.sent_to(OWNER)[-1]["text"], "المشرف يرى الجدول الحالي لتعديله")
 
     print("\n🗓️ الامتحانات")
-    from datetime import datetime, timedelta
     d7 = (datetime.now(config.TZ).date() + timedelta(days=7)).isoformat()
     await click(app, OWNER, "A:ce")
     await send(app, OWNER, f"أصول الفقه 3 | {d7}\nسطر خاطئ")
@@ -460,6 +551,19 @@ async def main():
     fake.reset()
     await jobs.job_exams(ctx)
     check(any("تذكير بامتحان" in (p.get("text") or "") for a, p in fake.calls), "تذكير الامتحان قبل أسبوع")
+    fake.reset()
+    await jobs.job_timetable(ctx)
+    got = {str(p["chat_id"]) for a, p in fake.calls if a == "sendMessage" and "محاضرات اليوم" in (p.get("text") or "")}
+    check(str(STUDENT) in got and str(NEWBIE) in got and str(STUDENT2) not in got,
+          "تذكير المحاضرات يصل لطلاب التخصص فقط")
+    fake.reset()
+    await store.raw("ZADD", users.K_REVIEW(STUDENT2), 0, 1)
+    await jobs.job_review(ctx)
+    got = {str(p["chat_id"]) for a, p in fake.calls if a == "sendMessage"}
+    check(got == {str(STUDENT2)}, "تذكير المراجعة لمن لديه أسئلة مستحقة فقط")
+    fake.reset()
+    await jobs.job_weekly(ctx)
+    check(any("نتائج تحدي الأسبوع" in (p.get("text") or "") for a, p in fake.calls), "إعلان نتائج الأسبوع")
     fake.reset()
     await jobs.job_backup(ctx)
     check(any(a == "sendDocument" and str(p["chat_id"]) == str(ADMIN_CHAT) for a, p in fake.calls), "النسخة الأسبوعية أُرسلت")
