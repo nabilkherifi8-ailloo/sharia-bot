@@ -304,6 +304,20 @@ async def main():
 
     print("\n🔍 البحث والدروس")
     fake.reset()
+    # فيديو الشرح في خانة المساعدة: يُرفع أول مرة ثم يُرسل بالمعرّف المحفوظ
+    await send(app, STUDENT, "/help")
+    check("GV" in buttons_of(fake.sent_to(STUDENT)[-1]), "زر فيديو الشرح في المساعدة")
+    from app.handlers import student as _st
+    await store.delete(_st.K_GUIDE)
+    fake.reset()
+    await click(app, STUDENT, "GV")
+    vids = [p for a, p in fake.calls if a == "sendVideo"]
+    check(len(vids) == 1 and not isinstance(vids[0].get("video"), str), "أول ضغطة ترفع ملف الفيديو")
+    fake.reset()
+    await click(app, STUDENT2, "GV")
+    vids = [p for a, p in fake.calls if a == "sendVideo"]
+    check(len(vids) == 1 and str(vids[0].get("video", "")).startswith("VID"), "الضغطات التالية تستعمل المعرّف المحفوظ")
+
     await send(app, STUDENT, "/search فقه العبادات")
     r = fake.sent_to(STUDENT)[-1]
     check("نتائج" in r["text"] and "L:" in json.dumps(r["reply_markup"]), "البحث يجد الدروس")
