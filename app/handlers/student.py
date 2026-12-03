@@ -4,14 +4,17 @@
 # ================================================================
 
 import logging
+import os
 from datetime import datetime
 
 from telegram import Update
+from telegram.constants import ChatAction
 from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 
 from .. import catalog, users, content, config
 from ..content_data import WILAYAS
+from ..storage import store
 from ..common import set_await, clear_await, on_await, home_view
 from ..ui import esc, kb, pairs, pager_row, safe_edit
 from . import lessons as lessons_h
@@ -73,13 +76,50 @@ HELP = (
 )
 
 
+def _help_kb():
+    return kb([("🎬 فيديو: كيف تستعمل البوت", "GV")],
+              [("❓ الأسئلة الشائعة", "FAQ:0")], [("🏠 الرئيسية", "home")])
+
+
 async def help_view(update, context, args=None):
-    await safe_edit(update.callback_query.message, HELP,
-                    kb([("❓ الأسئلة الشائعة", "FAQ:0")], [("🏠 الرئيسية", "home")]))
+    await safe_edit(update.callback_query.message, HELP, _help_kb())
 
 
 async def cmd_help(update: Update, context):
-    await update.message.reply_text(HELP, reply_markup=kb([("🏠 الرئيسية", "home")]))
+    await update.message.reply_text(HELP, reply_markup=_help_kb())
+
+
+# ── فيديو الشرح: يُرفع من الملف أول مرة ثم يُعاد إرساله بمعرّفه المحفوظ في تيليغرام ──
+GUIDE_VIDEO = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "guide.mp4")
+GUIDE_CAPTION = ("🎬 <b>كيف تستعمل البوت المساعد لطالب الشريعة</b>\n"
+                 "شرح سريع خطوة بخطوة — شاركه مع زملائك 🌿")
+K_GUIDE = store.k("guide_video", str(os.path.getsize(GUIDE_VIDEO)) if os.path.exists(GUIDE_VIDEO) else "0")
+
+
+async def guide_video(update, context, args=None):
+    chat_id = update.effective_chat.id
+    markup = kb([("❓ دليل الاستخدام", "H")], [("🏠 الرئيسية", "home")])
+    fid = await store.get(K_GUIDE)
+    if fid:
+        try:
+            return await context.bot.send_video(chat_id, fid, caption=GUIDE_CAPTION, reply_markup=markup,
+                                                supports_streaming=True)
+        except BadRequest:
+            log.warning("guide video file_id invalid, re-uploading")
+    if not os.path.exists(GUIDE_VIDEO):
+        return await context.bot.send_message(chat_id, "⚠️ فيديو الشرح غير متوفر حالياً.", reply_markup=markup)
+    if update.callback_query:
+        try:
+            await update.callback_query.answer("⏳ جارٍ إرسال الفيديو…")
+        except Exception:
+            pass
+    await context.bot.send_chat_action(chat_id, ChatAction.UPLOAD_VIDEO)
+    with open(GUIDE_VIDEO, "rb") as f:
+        m = await context.bot.send_video(chat_id, f, caption=GUIDE_CAPTION, reply_markup=markup,
+                                         width=1080, height=1920, supports_streaming=True,
+                                         read_timeout=120, write_timeout=120)
+    if m.video:
+        await store.set(K_GUIDE, m.video.file_id)
 
 
 async def noop(update, context, args=None):
@@ -649,7 +689,7 @@ async def timetable_view(update: Update, context, args):
 
 
 ROUTES = {
-    "home": home, "TT": timetable_view, "H": help_view, "noop": noop, "ON": onboard, "PF": profile_view,
+    "home": home, "TT": timetable_view, "H": help_view, "GV": guide_video, "noop": noop, "ON": onboard, "PF": profile_view,
     "NT": notes_view, "C": calendar_view, "POLL": poll_vote,
     "MSG": contact, "FT": free_choice, "FAQ": faq_view, "CR": canned_reply,
 }

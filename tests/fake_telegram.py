@@ -66,6 +66,11 @@ class FakeTelegram(BaseRequest):
             res = self._msg(params["chat_id"], None, params.get("reply_markup"),
                             caption=params.get("caption"),
                             voice={"file_id": f"VOICE{next(self.msg_ids)}", "file_unique_id": "v", "duration": 1})
+        elif api == "sendVideo":
+            res = self._msg(params["chat_id"], None, params.get("reply_markup"),
+                            caption=params.get("caption"),
+                            video={"file_id": f"VID{next(self.msg_ids)}", "file_unique_id": "vd",
+                                   "width": 1080, "height": 1920, "duration": 137})
         elif api == "copyMessage":
             res = {"message_id": next(self.msg_ids)}
         elif api == "editMessageText":
@@ -88,7 +93,7 @@ class FakeTelegram(BaseRequest):
     # ── أدوات للاختبار ──
     def sent_to(self, chat_id):
         return [p for a, p in self.calls
-                if a in ("sendMessage", "editMessageText", "sendDocument", "copyMessage")
+                if a in ("sendMessage", "editMessageText", "sendDocument", "sendVideo", "copyMessage")
                 and str(p.get("chat_id")) == str(chat_id)]
 
     def last_markup_msg(self, chat_id):
