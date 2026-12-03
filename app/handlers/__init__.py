@@ -8,7 +8,7 @@ import traceback
 
 from telegram import Update, BotCommand, BotCommandScopeAllPrivateChats
 from telegram.constants import ChatMemberStatus
-from telegram.error import NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
@@ -138,8 +138,9 @@ BENIGN = ("Query is too old", "query id is invalid", "Message is not modified",
 async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
     err = context.error
     s = str(err)
-    if any(b.lower() in s.lower() for b in BENIGN) or isinstance(err, (TimedOut, NetworkError)) \
-            and "Bad Request" not in s:
+    # تنبيه: BadRequest فرع من NetworkError في المكتبة، لكنه خطأ حقيقي في طلبنا لا عطل شبكة
+    transient = isinstance(err, (TimedOut, NetworkError)) and not isinstance(err, BadRequest)
+    if any(b.lower() in s.lower() for b in BENIGN) or transient:
         log.info("benign error: %s", s)
         return
     log.error("unhandled error", exc_info=err)

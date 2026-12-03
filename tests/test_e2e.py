@@ -280,6 +280,8 @@ async def main():
     await send(app, NEWBIE, "/start")
     first = fake.sent_to(NEWBIE)[-1]
     check("في أي سنة" in first["text"], "يبدأ الترحيب بسؤال السنة")
+    check(any(d.startswith("ON:y:") for d in buttons_of(first)) and first.get("parse_mode") == "HTML",
+          "وأزرار السنوات تظهر معه (لا تذهب إلى parse_mode)")
     year1 = catalog.children("root")[0]
     await click(app, NEWBIE, f"ON:y:{year1['id']}")
     last = fake.sent_to(NEWBIE)[-1]

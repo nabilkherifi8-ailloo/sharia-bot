@@ -46,6 +46,11 @@ class FakeTelegram(BaseRequest):
         api = url.rsplit("/", 1)[-1]
         params = dict(request_data.parameters) if request_data else {}
         self.calls.append((api, params))
+        # كما يفعل تيليغرام: parse_mode يجب أن يكون نصاً معروفاً
+        pm = params.get("parse_mode")
+        if pm is not None and pm not in ("HTML", "Markdown", "MarkdownV2"):
+            return 400, json.dumps({"ok": False, "error_code": 400,
+                                    "description": "Bad Request: unsupported parse_mode"}).encode()
         res = True
         if api == "getMe":
             res = {"id": BOT_ID, "is_bot": True, "first_name": "Bot", "username": "test_bot",
