@@ -33,7 +33,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await catalog.load()
     # من حدّد سنته سابقاً (في النسخة القديمة مثلاً) لا يُعاد له الترحيب
     if not prof.get("onboarded") and not catalog.node(prof.get("year")) and catalog.children("root"):
-        return await update.message.reply_text(*_onboard_year_view(first=True))
+        text, markup = _onboard_year_view(first=True)
+        return await update.message.reply_text(text, reply_markup=markup)
     text, markup = await home_view(uid)
     await update.message.reply_text(text, reply_markup=markup)
 
