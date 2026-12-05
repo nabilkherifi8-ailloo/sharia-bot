@@ -12,18 +12,20 @@ from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
-from .. import config, users, catalog, migrate
+from .. import config, users, catalog, migrate, library as library_data
 from ..storage import store
 from ..common import AWAIT_HANDLERS, get_await, clear_await, is_admin
 from ..ui import esc, kb
-from . import lessons, student, religious, ai, admin, ai_lesson, mutoon, mawarith
+from . import lessons, student, religious, ai, admin, ai_lesson, mutoon, mawarith, library
 
 log = logging.getLogger(__name__)
 
 ROUTES = {}
-for mod in (student, lessons, religious, ai, admin, ai_lesson, mutoon, mawarith):
+for mod in (student, lessons, religious, ai, admin, ai_lesson, mutoon, mawarith, library):
     ROUTES.update(mod.ROUTES)
 admin.SUBS.update(ai_lesson.ADMIN_SUBS)
+admin.SUBS.update(library.ADMIN_SUBS)
+admin.CONTENT_ALLOWED.update(library.ADMIN_SUBS)
 
 
 # ────────────────────────────────────────────────────────────────
@@ -93,12 +95,17 @@ async def on_private_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 return await msg.reply_text("✍️ أرسل نصاً من فضلك، أو اضغط إلغاء.")
             clear_await(context)
             await catalog.load()
+            await library_data.load()
             return await fn(update, context, state)
         clear_await(context)
 
     if context.user_data.get("upl") and await is_admin(uid, context.bot):
         await catalog.load()
         if await admin.handle_upload(update, context):
+            return
+
+    if context.user_data.get("lupl") and await is_admin(uid, context.bot):
+        if await library.handle_upload(update, context):
             return
 
     if msg.document and await is_admin(uid, context.bot):
@@ -218,6 +225,7 @@ async def post_init(app: Application):
             pass
 
     await catalog.load(force=True)
+    await library_data.load(force=True)
     jobs.schedule(app)
     try:
         await app.bot.set_my_commands([

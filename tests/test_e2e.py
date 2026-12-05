@@ -505,7 +505,8 @@ async def main():
     fake.reset()
     clicks, _ = await crawl(app, fake, OWNER, ["A:home"],
                             skip=("A:x", "A:delok", "A:lxok", "A:rsok", "A:bgo", "A:qxok", "A:adx",
-                                  "A:cd", "A:tx", "A:cx", "A:lxq", "A:trr", "A:nt", "A:ud"))
+                                  "A:cd", "A:tx", "A:cx", "A:lxq", "A:trr", "A:nt", "A:ud",
+                                  "A:lbxok", "A:lbdok", "A:lbdq"))
     check(clicks > 40, f"ضُغط {clicks} زراً في اللوحة")
     probs = validate_calls(fake)
     check(not probs, "HTML وأزرار اللوحة سليمة" + (f" — {probs[:3]}" if probs else ""))
