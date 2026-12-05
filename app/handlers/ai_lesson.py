@@ -18,7 +18,7 @@ import logging
 from telegram import Update
 from telegram.constants import ChatAction
 
-from .. import ai_core, catalog, config, users
+from .. import ai_core, catalog, config, users, library
 from ..ai_core import AIError
 from ..storage import store
 from ..common import set_await, on_await
@@ -76,8 +76,13 @@ def QUIZ_PROMPT(n):
     )
 
 
+def _is_book(lid) -> bool:
+    return str(lid).startswith("b")
+
+
 def _file_lesson(lid):
-    les = catalog.lesson(lid)
+    """الدرس (l…) أو كتاب المكتبة (b…) إن كان له ملف."""
+    les = library.book(lid) if _is_book(lid) else catalog.lesson(lid)
     if not les or not les.get("file"):
         return None
     return les
@@ -212,7 +217,7 @@ async def ask_input(update: Update, context, state):
     les = _file_lesson(lid)
     msg = update.message
     if not les:
-        return await msg.reply_text("⚠️ الدرس لم يعد موجوداً.")
+        return await msg.reply_text("⚠️ لم يعد موجوداً.")
     ok, _ = await _quota_ok(update.effective_user.id)
     if not ok:
         return await msg.reply_text(QUOTA_MSG, reply_markup=kb([("🏠 الرئيسية", "home")]))
@@ -223,7 +228,8 @@ async def ask_input(update: Update, context, state):
     await context.bot.send_chat_action(msg.chat_id, ChatAction.TYPING)
     try:
         contents = await _pdf_contents(context.bot, les, turns)
-        answer = await ai_core.generate(contents, system=QA_SYSTEM, temperature=0.2)
+        system = QA_SYSTEM.replace("الدرس", "الكتاب") if _is_book(lid) else QA_SYSTEM
+        answer = await ai_core.generate(contents, system=system, temperature=0.2)
     except AIError as e:
         set_await(context, "ai_lesson", lid=lid)
         return await msg.reply_text(str(e), reply_markup=kb([("🏠 الرئيسية", "home")]))
@@ -231,10 +237,13 @@ async def ask_input(update: Update, context, state):
     if xl["hist"] and xl["hist"][0]["role"] != "user":
         xl["hist"] = xl["hist"][1:]
     set_await(context, "ai_lesson", lid=lid)
-    await send_long(context.bot, msg.chat_id,
-                    f"🤖 {md_to_html(answer)}\n\n<i>✍️ اكتب سؤالاً آخر عن الدرس مباشرة.</i>",
-                    reply_markup=kb([("📝 الملخص", f"X:s:{lid}"), ("🎯 اختبر فهمك", f"X:t:{lid}")],
-                                    [("🏠 الرئيسية", "home")]))
+    if _is_book(lid):
+        tail = "<i>✍️ اكتب سؤالاً آخر عن الكتاب مباشرة.</i>"
+        markup = kb([("📕 بطاقة الكتاب", f"LB:b:{lid}"), ("🏠 الرئيسية", "home")])
+    else:
+        tail = "<i>✍️ اكتب سؤالاً آخر عن الدرس مباشرة.</i>"
+        markup = kb([("📝 الملخص", f"X:s:{lid}"), ("🎯 اختبر فهمك", f"X:t:{lid}")], [("🏠 الرئيسية", "home")])
+    await send_long(context.bot, msg.chat_id, f"🤖 {md_to_html(answer)}\n\n{tail}", reply_markup=markup)
 
 
 # ────────────────────────────────────────────────────────────────

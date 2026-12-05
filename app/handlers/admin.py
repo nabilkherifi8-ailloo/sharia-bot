@@ -41,11 +41,12 @@ def main_menu_kb(role: str, open_tickets: int = 0):
     if role == "content":
         return kb(
             [("📚 إدارة الدروس", "A:n:root"), ("🧾 المتون", "A:mt")],
-            [("📅 جداول المحاضرات", "A:tt")],
+            [("🏛️ إدارة المكتبة", "A:lb"), ("📅 جداول المحاضرات", "A:tt")],
             [("🗓️ التقويم والامتحانات", "A:c")],
             [("✖️ إغلاق", "A:x")])
     rows = [
         [("📚 إدارة الدروس", "A:n:root"), ("🧾 المتون", "A:mt")],
+        [("🏛️ إدارة المكتبة", "A:lb")],
         [(f"📩 رسائل الطلاب المفتوحة ({open_tickets})", "A:tk")],
         [("📢 إعلان للطلاب", "A:b"), ("🗳️ استطلاع", "A:p")],
         [("🗓️ التقويم والامتحانات", "A:c")],
@@ -79,6 +80,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await update.message.reply_text("🛠️ افتح اللوحة في الخاص: أرسل /admin للبوت مباشرة.")
     clear_await(context)
     context.user_data.pop("upl", None)
+    context.user_data.pop("lupl", None)
     await catalog.load()
     text, markup = await _menu(uid, context.bot)
     await update.message.reply_text(text, reply_markup=markup)
@@ -95,6 +97,8 @@ async def cmd_adminhelp(update: Update, context):
         "<b>رفع الدروس:</b> /admin ← إدارة الدروس ← المادة ← 📥 رفع دروس هنا، "
         "ثم أرسل ملفات PDF (عدة ملفات مرة واحدة). العنوان يؤخذ من اسم الملف أو من التعليق "
         "المرفق، ويمكنك تعديله بزر ✏️. للروابط: أرسل <code>العنوان | https://...</code>\n\n"
+        "<b>المكتبة:</b> /admin ← 🏛️ إدارة المكتبة ← القسم ← 📥 رفع كتب هنا، واكتب في تعليق الملف "
+        "<code>العنوان — المؤلف</code>. من بطاقة الكتاب: المستوى، واقتراحه لسنة، والنقل، والحذف.\n\n"
         "<b>الحذف آمن:</b> كل ما يُحذف يذهب إلى 🗑️ سلة المحذوفات ويمكن استرجاعه.")
 
 
@@ -123,6 +127,7 @@ async def route(update: Update, context, args):
 async def a_home(update, context, args):
     clear_await(context)
     context.user_data.pop("upl", None)
+    context.user_data.pop("lupl", None)
     text, markup = await _menu(update.effective_user.id, context.bot)
     await safe_edit(update.callback_query.message, text, markup)
 
@@ -130,6 +135,7 @@ async def a_home(update, context, args):
 async def a_close(update, context, args):
     clear_await(context)
     context.user_data.pop("upl", None)
+    context.user_data.pop("lupl", None)
     context.user_data.pop("mv", None)
     await safe_edit(update.callback_query.message, "✅ أُغلقت اللوحة. (/admin لفتحها من جديد)")
 
@@ -383,6 +389,7 @@ def _upl_text(upl):
 async def a_upload_mode(update, context, args):
     nid = args[0]
     clear_await(context)
+    context.user_data.pop("lupl", None)
     upl = {"subj": nid, "cat": "dars", "added": []}
     context.user_data["upl"] = upl
     await safe_edit(update.callback_query.message, _upl_text(upl), _upl_kb(upl))
@@ -1001,12 +1008,16 @@ async def stats_text() -> str:
                         for i, (l, n) in enumerate([t for t in top if catalog.lesson(t[0])])) or "  —"
     empty = [n for n in catalog.doc()["nodes"].values() if n["kind"] == "subj" and not n.get("items")]
     ai_today = await store.get(store.k("aistat", users.today()))
+    from .. import library
+    await library.load()
+    lib_dl = await library.total_downloads()
     return (
         "📊 <b>الإحصائيات</b>\n\n"
         f"👥 الطلاب المسجّلون: <b>{len(all_u)}</b>\n"
         f"🟢 نشطون اليوم: <b>{today}</b>  ·  7 أيام: <b>{week}</b>  ·  30 يوماً: <b>{month}</b>\n\n"
         f"📚 الدروس: <b>{catalog.count_lessons()}</b>  ·  📥 التحميلات: <b>{sum(dl.values())}</b>\n"
         f"📭 مواد بلا دروس: <b>{len(empty)}</b>\n"
+        f"🏛️ كتب المكتبة: <b>{library.count()}</b>  ·  📥 تحميلاتها: <b>{lib_dl}</b>\n"
         f"🤖 أسئلة المساعد اليوم: <b>{ai_today or 0}</b>\n\n"
         f"🔥 <b>الأكثر تحميلاً:</b>\n{top_txt}"
     )
