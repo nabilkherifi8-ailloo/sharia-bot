@@ -49,7 +49,7 @@ async def home(update: Update, context, args=None):
         rows.append([(f"📌 مقترح لـ{catalog.node(year)['name']}", "LB:rec")])
     rows.append([("🏠 الرئيسية", "home")])
     text = ("🏛️ <b>المكتبة</b>\n\n"
-            f"كتب مختارة لطالب الشريعة، مرتّبة حسب العلم — <b>{total}</b> كتاباً.\n"
+            f"كتب مختارة لطالب الشريعة، مرتّبة حسب العلم — {library.n_books(total, True)}.\n"
             "اختر قسماً، أو ابحث بعنوان الكتاب أو اسم مؤلفه.")
     if not total:
         text += "\n\n<i>المكتبة قيد التجهيز، يضيف المشرفون الكتب قريباً بإذن الله.</i>"
@@ -77,7 +77,7 @@ async def cat_view(update: Update, context, args):
     if pr:
         rows.append(pr)
     rows.append([("🏛️ المكتبة", "LB:h"), ("🏠 الرئيسية", "home")])
-    text = f"🏛️ <b>{esc(c['name'])}</b> — {len(books)} كتاباً"
+    text = f"<b>{esc(c['name'])}</b> — {library.n_books(len(books))}"
     if not books:
         text += "\n\n<i>لا كتب في هذا القسم بعد.</i>"
     await _show(update, text, kb(*rows))
@@ -96,7 +96,7 @@ async def book_view(update: Update, context, args):
     lines.append(f"🗂️ {esc(c['name'])}")
     if b.get("level"):
         lines.append(f"🎚️ المستوى: {library.LEVELS[b['level']]}")
-    lines.append(f"💾 {library.human_size(b.get('size'))}  ·  📥 {dl} تحميلاً")
+    lines.append(f"💾 {library.human_size(b.get('size'))}  ·  📥 {library.n_downloads(dl)}")
     rows = [[("📥 تحميل الكتاب", f"LB:d:{b['id']}")]]
     if _can_ask(b):
         rows.append([("🤖 اسأل عن هذا الكتاب", f"LB:q:{b['id']}")])
@@ -162,7 +162,7 @@ async def search_input(update: Update, context, state):
     query = update.message.text.strip()[:80]
     res = library.search(query)
     rows = _book_rows(res[:15], [[("🔍 بحث آخر", "LB:s"), ("🏛️ المكتبة", "LB:h")]])
-    text = (f"🔍 نتائج «{esc(query)}» في المكتبة: <b>{len(res)}</b>" if res else
+    text = (f"🔍 نتائج «{esc(query)}» في المكتبة: {library.n_books(len(res), True)}" if res else
             f"🔍 لا كتاب يطابق «{esc(query)}».\n<i>جرّب كلمة أقصر، أو تصفّح الأقسام.</i>")
     await update.message.reply_text(text, reply_markup=kb(*rows))
 
@@ -212,7 +212,7 @@ async def a_lib(update, context, args):
     rows.append([("➕ قسم جديد", "A:lba"), ("🛠️ اللوحة", "A:home")])
     dl = await library.total_downloads()
     await safe_edit(update.callback_query.message,
-                    f"🏛️ <b>إدارة المكتبة</b> — {library.count()} كتاباً · {dl} تحميلاً\n\n"
+                    f"🏛️ <b>إدارة المكتبة</b> — {library.n_books(library.count())} · {library.n_downloads(dl)}\n\n"
                     "اختر قسماً لرفع الكتب إليه أو تعديلها.", kb(*rows))
 
 
@@ -233,7 +233,7 @@ async def a_cat(update, context, args):
                  ("🗑️", f"A:lbx:{cid}")])
     rows.append([("⬅️ المكتبة", "A:lb")])
     await safe_edit(update.callback_query.message,
-                    f"🗂️ <b>{esc(c['name'])}</b> — {len(books)} كتاباً\n\nاضغط كتاباً لتعديله.", kb(*rows))
+                    f"<b>{esc(c['name'])}</b> — {library.n_books(len(books))}\n\nاضغط كتاباً لتعديله.", kb(*rows))
 
 
 async def a_cat_add(update, context, args):
@@ -304,7 +304,7 @@ async def a_book(update, context, args):
             f"🗂️ القسم: {esc((library.cat(b['cat']) or {}).get('name', '—'))}\n"
             f"🎚️ المستوى: {library.LEVELS[b.get('level', '')]}\n"
             f"📌 مقترح لـ: {esc('، '.join(years) or '—')}\n"
-            f"💾 {library.human_size(b.get('size'))} · 📥 {await library.downloads(b['id'])} تحميلاً"
+            f"💾 {library.human_size(b.get('size'))} · 📥 {library.n_downloads(await library.downloads(b['id']))}"
             + ("" if _can_ask(b) else "\n<i>🤖 «اسأل عن الكتاب» غير متاح (ليس PDF أو أكبر من 18MB).</i>"))
     bid = b["id"]
     await safe_edit(update.callback_query.message, text, kb(
@@ -454,9 +454,9 @@ async def a_upload_done(update, context, args):
         return await safe_edit(update.callback_query.message, "✅ أُغلق وضع الرفع (لم يُضَف شيء).",
                                kb([("🏛️ المكتبة", "A:lb")]))
     added = [b for b in upl["added"] if library.book(b)]
-    await _audit(update, f"رفع {len(added)} كتاباً إلى المكتبة ({library.cat(upl['cat'])['name']})")
+    await _audit(update, f"رفع {library.n_books(len(added))} إلى المكتبة ({library.cat(upl['cat'])['name']})")
     await safe_edit(update.callback_query.message,
-                    f"✅ أُضيف <b>{len(added)}</b> كتاباً إلى {esc(library.cat(upl['cat'])['name'])}.\n\n"
+                    f"✅ أُضيف {library.n_books(len(added), True)} إلى {esc(library.cat(upl['cat'])['name'])}.\n\n"
                     "<i>يمكنك ضبط المستوى أو اقتراح الكتاب لسنة معيّنة من بطاقته.</i>",
                     kb([("🗂️ القسم", f"A:lbc:{upl['cat']}:0"), ("🏛️ المكتبة", "A:lb")]))
 

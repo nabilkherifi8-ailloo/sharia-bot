@@ -138,6 +138,30 @@ def label(b, with_author=True) -> str:
     return s
 
 
+def _count(n: int, one: str, two: str, few: str, many: str, bold=False) -> str:
+    """العدد مع المعدود حسب قواعد العربية: كتاب واحد، كتابان، 3 كتب، 11 كتاباً، 100 كتاب."""
+    n = int(n or 0)
+    if n == 1:
+        return f"{one} واحد"
+    if n == 2:
+        return two
+    num = f"<b>{n}</b>" if bold else str(n)
+    r = n % 100
+    if 3 <= r <= 10:
+        return f"{num} {few}"
+    if n == 0 or r in (0, 1, 2):
+        return f"{num} {one}"
+    return f"{num} {many}"
+
+
+def n_books(n, bold=False) -> str:
+    return _count(n, "كتاب", "كتابان", "كتب", "كتاباً", bold)
+
+
+def n_downloads(n, bold=False) -> str:
+    return _count(n, "تحميل", "تحميلان", "تحميلات", "تحميلاً", bold)
+
+
 def human_size(n) -> str:
     if not n:
         return "—"
