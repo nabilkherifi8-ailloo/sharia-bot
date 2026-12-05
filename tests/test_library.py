@@ -75,6 +75,11 @@ async def main():
     await click(app, STUDENT, "LB:h")
     check("قيد التجهيز" in last(fake, STUDENT)["text"], "المكتبة الفارغة تُعلم الطالب")
 
+    cases = {0: "0 كتاب", 1: "كتاب واحد", 2: "كتابان", 3: "3 كتب", 10: "10 كتب", 11: "11 كتاباً",
+             99: "99 كتاباً", 100: "100 كتاب", 102: "102 كتاب", 103: "103 كتب", 111: "111 كتاباً"}
+    check(all(library.n_books(n) == t for n, t in cases.items()), "صيغة العدد مع «كتاب» صحيحة")
+    check(library.n_downloads(5) == "5 تحميلات" and library.n_downloads(23) == "23 تحميلاً", "صيغة العدد مع «تحميل»")
+
     print("\n🛠️ الإدارة: الرفع")
     await send(app, OWNER, "/admin")
     check("A:lb" in buttons_of(last(fake, OWNER)), "زر إدارة المكتبة في اللوحة")
@@ -90,7 +95,7 @@ async def main():
     await send(app, OWNER, "نص عادي")
     check("وضع رفع الكتب" in last(fake, OWNER)["text"], "النص في وضع الرفع يُذكّر بإرسال ملف")
     await click(app, OWNER, "A:lbud")
-    check("أُضيف <b>3</b>" in last(fake, OWNER)["text"], "أُضيفت 3 كتب")
+    check("أُضيف <b>3</b> كتب" in last(fake, OWNER)["text"], "أُضيفت 3 كتب")
     bks = library.books_of(fiqh)
     r, k, a = bks
     check((r["title"], r["author"]) == ("الرسالة", "ابن أبي زيد القيرواني"), "العنوان والمؤلف من «—»")
@@ -133,7 +138,7 @@ async def main():
     await users.set_profile(STUDENT, year=year1["id"])
     await click(app, STUDENT, "LB:h")
     h = last(fake, STUDENT)
-    check("<b>3</b> كتاباً" in h["text"] and "الفقه المالكي (3)" in kb_text(h), "عدد الكتب في المكتبة والقسم")
+    check("<b>3</b> كتب" in h["text"] and "الفقه المالكي (3)" in kb_text(h), "عدد الكتب في المكتبة والقسم")
     check("LB:rec" in buttons_of(h), "زر «مقترح لسنتك» يظهر لمن اقتُرح لسنته كتاب")
     await click(app, STUDENT, "LB:rec")
     check(f"LB:b:{a['id']}" in buttons_of(last(fake, STUDENT)), "المقترح يعرض متن الأخضري")
