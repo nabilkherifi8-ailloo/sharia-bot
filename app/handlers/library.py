@@ -41,7 +41,7 @@ async def home(update: Update, context, args=None):
     await library.load()
     prof = await users.profile(update.effective_user.id)
     total = library.count()
-    cat_btns = [(f"{c['name']} ({library.count(c['id'])})", f"LB:c:{c['id']}:0") for c in library.cats()]
+    cat_btns = [(f"{c['name']} ({library.count(c['id'])})", f"LB:c:{c['id']}") for c in library.cats()]
     rows = pairs(cat_btns, 2)
     rows.append([("🔍 بحث في المكتبة", "LB:s"), ("🆕 أحدث الكتب", "LB:new")])
     year = prof.get("year")
@@ -64,22 +64,53 @@ async def _show(update, text, markup):
         await update.effective_message.reply_text(text, reply_markup=markup)
 
 
+LEVEL_HINT = {"1": "يبدأ به الطالب: متون ومختصرات وشروح ميسّرة",
+              "2": "بعد إتقان المبادئ: شروح أوسع وكتب الدراسة",
+              "3": "للتعمّق والبحث: المطوّلات والمراجع"}
+
+
 async def cat_view(update: Update, context, args):
+    """القسم ← اختيار المستوى (مبتدئ، متوسط، متقدم)."""
     await library.load()
-    cid, page = args[0], int(args[1]) if len(args) > 1 else 0
+    cid = args[0]
     c = library.cat(cid)
     if not c:
         return await home(update, context)
-    books = library.books_of(cid)
+    total = library.count(cid)
+    rows = [[(f"{library.LEVELS[lv]} ({len(library.books_at(cid, lv))})", f"LB:l:{cid}:{lv}:0")]
+            for lv in ("1", "2", "3")]
+    other = len(library.books_at(cid, "n"))
+    if other:
+        rows.append([(f"📚 دون تصنيف ({other})", f"LB:l:{cid}:n:0")])
+    if total:
+        rows.append([("📋 كل كتب القسم", f"LB:l:{cid}:a:0")])
+    rows.append([("🏛️ المكتبة", "LB:h"), ("🏠 الرئيسية", "home")])
+    text = (f"<b>{esc(c['name'])}</b> — {library.n_books(total)}\n\nاختر المستوى:\n"
+            + "\n".join(f"{library.LEVELS[lv]}: <i>{LEVEL_HINT[lv]}</i>" for lv in ("1", "2", "3")))
+    await _show(update, text, kb(*rows))
+
+
+async def level_view(update: Update, context, args):
+    """كتب القسم في مستوى معيّن."""
+    await library.load()
+    cid, lv = args[0], args[1] if len(args) > 1 else "a"
+    page = int(args[2]) if len(args) > 2 else 0
+    c = library.cat(cid)
+    if not c:
+        return await home(update, context)
+    if lv not in ("1", "2", "3", "n", "a"):
+        lv = "a"
+    books = library.books_at(cid, lv)
     start = page * PAGE
     rows = _book_rows(books[start:start + PAGE])
-    pr = pager_row(f"LB:c:{cid}:", page, len(books), PAGE)
+    pr = pager_row(f"LB:l:{cid}:{lv}:", page, len(books), PAGE)
     if pr:
         rows.append(pr)
-    rows.append([("🏛️ المكتبة", "LB:h"), ("🏠 الرئيسية", "home")])
-    text = f"<b>{esc(c['name'])}</b> — {library.n_books(len(books))}"
+    rows.append([("⬅️ المستويات", f"LB:c:{cid}"), ("🏛️ المكتبة", "LB:h")])
+    name = {"n": "📚 دون تصنيف", "a": "📋 كل الكتب"}.get(lv) or library.LEVELS[lv]
+    text = f"<b>{esc(c['name'])}</b> ← {name} — {library.n_books(len(books))}"
     if not books:
-        text += "\n\n<i>لا كتب في هذا القسم بعد.</i>"
+        text += "\n\n<i>لا كتب في هذا المستوى بعد.</i>"
     await _show(update, text, kb(*rows))
 
 
@@ -100,7 +131,9 @@ async def book_view(update: Update, context, args):
     rows = [[("📥 تحميل الكتاب", f"LB:d:{b['id']}")]]
     if _can_ask(b):
         rows.append([("🤖 اسأل عن هذا الكتاب", f"LB:q:{b['id']}")])
-    rows.append([("⬅️ " + c["name"][:30], f"LB:c:{b['cat']}:0"), ("🏛️ المكتبة", "LB:h")])
+    lv = b.get("level") or "n"
+    back = library.LEVELS[lv].split()[-1] if lv != "n" else "القسم"
+    rows.append([(f"⬅️ {back}", f"LB:l:{b['cat']}:{lv}:0"), ("🏛️ المكتبة", "LB:h")])
     await _show(update, "\n".join(lines), kb(*rows))
 
 
@@ -186,7 +219,7 @@ async def recommended(update: Update, context, args=None):
 
 async def route(update: Update, context, args):
     sub = args[0] if args else "h"
-    fn = {"h": home, "c": cat_view, "b": book_view, "d": download, "q": ask,
+    fn = {"h": home, "c": cat_view, "l": level_view, "b": book_view, "d": download, "q": ask,
           "s": search_ask, "new": newest, "rec": recommended}.get(sub)
     if not fn:
         return await update.callback_query.answer("؟")
@@ -225,7 +258,8 @@ async def a_cat(update, context, args):
     books = library.books_of(cid)
     start = page * PAGE
     rows = [[("📥 رفع كتب هنا", f"A:lbu:{cid}")]]
-    rows += [[(library.label(b)[:60], f"A:lbb:{b['id']}")] for b in books[start:start + PAGE]]
+    rows += [[((library.LEVEL_ICON[b.get("level") or ""] + library.label(b)[1:])[:60], f"A:lbb:{b['id']}")]
+             for b in books[start:start + PAGE]]
     pr = pager_row(f"A:lbc:{cid}:", page, len(books), PAGE)
     if pr:
         rows.append(pr)
@@ -233,7 +267,10 @@ async def a_cat(update, context, args):
                  ("🗑️", f"A:lbx:{cid}")])
     rows.append([("⬅️ المكتبة", "A:lb")])
     await safe_edit(update.callback_query.message,
-                    f"<b>{esc(c['name'])}</b> — {library.n_books(len(books))}\n\nاضغط كتاباً لتعديله.", kb(*rows))
+                    f"<b>{esc(c['name'])}</b> — {library.n_books(len(books))}\n"
+                    + " · ".join(f"{library.LEVELS[lv]} {len(library.books_at(cid, lv))}" for lv in ("1", "2", "3"))
+                    + (f" · 📕 دون تصنيف {len(library.books_at(cid, 'n'))}" if library.books_at(cid, "n") else "")
+                    + "\n\nاضغط كتاباً لتعديله (الرمز قبل العنوان = مستواه).", kb(*rows))
 
 
 async def a_cat_add(update, context, args):
@@ -404,9 +441,16 @@ async def a_book_delete_ok(update, context, args, quick=False):
 
 # ── وضع الرفع ──
 
+def _upl_kb(upl):
+    return kb([(f"🎚️ المستوى: {library.LEVELS[upl['level']]} (اضغط للتغيير)", "A:lbul")],
+              [("✅ إنهاء", "A:lbud")])
+
+
 def _upl_text(upl):
     return (f"📥 <b>رفع كتب إلى:</b> {esc(library.cat(upl['cat'])['name'])}\n"
+            f"🎚️ مستوى ما ترفعه الآن: <b>{library.LEVELS[upl['level']]}</b>\n"
             f"✅ أُضيف: <b>{len(upl['added'])}</b>\n\n"
+            "• اختر المستوى بالزر أدناه قبل الإرسال، وغيّره بين دفعة وأخرى.\n"
             "• أرسل ملفات الكتب الآن (PDF غالباً، ويمكن عدة ملفات دفعة واحدة).\n"
             "• اكتب في تعليق الملف: <code>العنوان — المؤلف</code>\n"
             "  أو سطرين: العنوان ثم المؤلف. بلا تعليق يؤخذ العنوان من اسم الملف.\n"
@@ -417,10 +461,19 @@ async def a_upload_mode(update, context, args):
     await library.load()
     clear_await(context)
     context.user_data.pop("upl", None)
-    upl = {"cat": args[0], "added": []}
+    upl = {"cat": args[0], "added": [], "level": "1"}
     context.user_data["lupl"] = upl
-    await safe_edit(update.callback_query.message, _upl_text(upl),
-                    kb([("✅ إنهاء", "A:lbud")]))
+    await safe_edit(update.callback_query.message, _upl_text(upl), _upl_kb(upl))
+
+
+async def a_upload_level(update, context, args):
+    await library.load()
+    upl = context.user_data.get("lupl")
+    if not upl:
+        return await update.callback_query.answer("وضع الرفع غير نشط")
+    order = ["1", "2", "3", ""]
+    upl["level"] = order[(order.index(upl.get("level", "1")) + 1) % len(order)]
+    await safe_edit(update.callback_query.message, _upl_text(upl), _upl_kb(upl))
 
 
 async def handle_upload(update: Update, context) -> bool:
@@ -431,7 +484,7 @@ async def handle_upload(update: Update, context) -> bool:
     if not upl or not library.cat(upl["cat"]):
         return False
     if not msg.document:
-        await msg.reply_text("📥 أنت في وضع رفع الكتب: أرسل ملف الكتاب.", reply_markup=kb([("✅ إنهاء", "A:lbud")]))
+        await msg.reply_text("📥 أنت في وضع رفع الكتب: أرسل ملف الكتاب.", reply_markup=_upl_kb(upl))
         return True
     d = msg.document
     title, author = library.parse_caption(msg.caption or "")
@@ -439,9 +492,10 @@ async def handle_upload(update: Update, context) -> bool:
         base = os.path.splitext(d.file_name or "")[0]
         title = " ".join(base.replace("_", " ").split())[:200] or "كتاب"
     bid = await library.add_book(upl["cat"], title, file_id=d.file_id, author=author, size=d.file_size or 0,
-                                 by=update.effective_user.id, fname=d.file_name or "")
+                                 by=update.effective_user.id, fname=d.file_name or "", level=upl.get("level", "1"))
     upl["added"].append(bid)
-    await msg.reply_text(f"✅ #{len(upl['added'])} 📕 <b>{esc(title)}</b>" + (f" — {esc(author)}" if author else ""),
+    await msg.reply_text(f"✅ #{len(upl['added'])} {library.LEVEL_ICON[upl.get('level', '1')]} <b>{esc(title)}</b>"
+                         + (f" — {esc(author)}" if author else ""),
                          reply_markup=kb([("✏️ العنوان", f"A:lbt:{bid}"), ("✍️ المؤلف", f"A:lbau:{bid}"),
                                           ("🗑️", f"A:lbdq:{bid}")]))
     return True
@@ -471,5 +525,5 @@ ADMIN_SUBS = {
     "lbm": a_book_move, "lbmv": a_book_move_to,
     "lbd": a_book_delete, "lbdok": a_book_delete_ok,
     "lbdq": lambda u, c, a: a_book_delete_ok(u, c, a, quick=True),
-    "lbu": a_upload_mode, "lbud": a_upload_done,
+    "lbu": a_upload_mode, "lbud": a_upload_done, "lbul": a_upload_level,
 }
