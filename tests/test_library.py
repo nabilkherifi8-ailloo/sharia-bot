@@ -86,11 +86,16 @@ async def main():
     await click(app, OWNER, "A:lb")
     await click(app, OWNER, f"A:lbc:{fiqh}:0")
     await click(app, OWNER, f"A:lbu:{fiqh}")
-    check("رفع كتب إلى" in last(fake, OWNER)["text"], "وضع الرفع نشط")
+    check("رفع كتب إلى" in last(fake, OWNER)["text"] and "🌱 مبتدئ" in last(fake, OWNER)["text"],
+          "وضع الرفع نشط والمستوى الافتراضي مبتدئ")
     await send(app, OWNER, None, document=doc("risala.pdf", 3_000_000, "F1"),
                caption="الرسالة — ابن أبي زيد القيرواني")
+    await click(app, OWNER, "A:lbul")
+    await click(app, OWNER, "A:lbul")
+    check("🌳 متقدم" in last(fake, OWNER)["text"], "تغيير مستوى الرفع إلى متقدم")
     await send(app, OWNER, None, document=doc("Mukhtasar_Khalil.pdf", 40_000_000, "F2"),
                caption="مختصر خليل\nالمؤلف: خليل بن إسحاق")
+    await click(app, OWNER, "A:lbul")
     await send(app, OWNER, None, document=doc("matn_al_akhdari.pdf", 500_000, "F3"))
     await send(app, OWNER, "نص عادي")
     check("وضع رفع الكتب" in last(fake, OWNER)["text"], "النص في وضع الرفع يُذكّر بإرسال ملف")
@@ -101,6 +106,7 @@ async def main():
     check((r["title"], r["author"]) == ("الرسالة", "ابن أبي زيد القيرواني"), "العنوان والمؤلف من «—»")
     check((k["title"], k["author"]) == ("مختصر خليل", "خليل بن إسحاق"), "العنوان والمؤلف من سطرين")
     check(a["title"] == "matn al akhdari" and a["author"] == "", "بلا تعليق: العنوان من اسم الملف")
+    check((r["level"], k["level"], a["level"]) == ("1", "3", ""), "كل كتاب أخذ مستوى الرفع وقت إرساله")
 
     print("\n🛠️ الإدارة: التعديل")
     await click(app, OWNER, f"A:lbt:{a['id']}")
@@ -142,11 +148,28 @@ async def main():
     check("LB:rec" in buttons_of(h), "زر «مقترح لسنتك» يظهر لمن اقتُرح لسنته كتاب")
     await click(app, STUDENT, "LB:rec")
     check(f"LB:b:{a['id']}" in buttons_of(last(fake, STUDENT)), "المقترح يعرض متن الأخضري")
+    def books_on_screen():
+        return [b for b in buttons_of(last(fake, STUDENT)) if b.startswith("LB:b:")]
+    await click(app, STUDENT, f"LB:c:{fiqh}")
+    lv = last(fake, STUDENT)
+    check([d for d in buttons_of(lv) if d.startswith("LB:l:")][:3] == [f"LB:l:{fiqh}:{x}:0" for x in "123"]
+          and "مبتدئ (2)" in kb_text(lv) and "متوسط (0)" in kb_text(lv) and "متقدم (1)" in kb_text(lv),
+          "القسم يعرض المستويات الثلاثة بأعدادها")
+    check(f"LB:l:{fiqh}:n:0" not in buttons_of(lv), "لا زر «دون تصنيف» حين تكون كل الكتب مصنّفة")
+    await click(app, STUDENT, f"LB:l:{fiqh}:1:0")
+    check(set(books_on_screen()) == {f"LB:b:{r['id']}", f"LB:b:{a['id']}"}, "المبتدئ: الرسالة والأخضري")
+    await click(app, STUDENT, f"LB:l:{fiqh}:3:0")
+    check(books_on_screen() == [f"LB:b:{k['id']}"], "المتقدم: مختصر خليل")
+    await click(app, STUDENT, f"LB:l:{fiqh}:2:0")
+    check(not books_on_screen() and "لا كتب في هذا المستوى" in last(fake, STUDENT)["text"], "المتوسط فارغ")
+    await click(app, STUDENT, f"LB:l:{fiqh}:a:0")
+    check(len(books_on_screen()) == 3, "«كل كتب القسم»")
     await click(app, STUDENT, f"LB:c:{fiqh}:0")
-    check(len([b for b in buttons_of(last(fake, STUDENT)) if b.startswith("LB:b:")]) == 3, "القسم يعرض كتبه")
+    check("اختر المستوى" in last(fake, STUDENT)["text"], "الأزرار القديمة للقسم ما زالت تعمل")
     await click(app, STUDENT, f"LB:b:{r['id']}")
     card = last(fake, STUDENT)
     check("ابن أبي زيد" in card["text"] and f"LB:q:{r['id']}" in buttons_of(card), "بطاقة الكتاب وزر «اسأل»")
+    check(f"LB:l:{fiqh}:1:0" in buttons_of(card), "الرجوع من البطاقة إلى مستوى الكتاب")
     await click(app, STUDENT, f"LB:b:{k['id']}")
     check(f"LB:q:{k['id']}" not in buttons_of(last(fake, STUDENT)), "لا «اسأل» للكتاب الأكبر من 18MB")
 

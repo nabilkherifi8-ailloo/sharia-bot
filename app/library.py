@@ -25,6 +25,7 @@ DEFAULT_CATS = [
 
 LEVELS = {"": "—", "1": "🌱 مبتدئ", "2": "🌿 متوسط", "3": "🌳 متقدم"}
 LEVEL_ORDER = ["", "1", "2", "3"]
+LEVEL_ICON = {"": "📕", "1": "🌱", "2": "🌿", "3": "🌳"}
 
 _doc: dict | None = None
 _lock = asyncio.Lock()
@@ -99,6 +100,15 @@ def book(bid):
 def books_of(cid) -> list[dict]:
     c = cat(cid) or {}
     return [_doc["books"][b] for b in c.get("items", []) if b in _doc["books"]]
+
+
+def books_at(cid, level) -> list[dict]:
+    """كتب القسم في مستوى: 1/2/3، أو n لغير المصنّفة، أو a للكل."""
+    books = books_of(cid)
+    if level == "a":
+        return books
+    lv = "" if level == "n" else level
+    return [b for b in books if (b.get("level") or "") == lv]
 
 
 def count(cid=None) -> int:
@@ -248,11 +258,11 @@ async def delete_cat(cid) -> bool:
         return True
 
 
-async def add_book(cid, title, *, file_id, author="", size=0, by=None, fname="") -> str:
+async def add_book(cid, title, *, file_id, author="", size=0, by=None, fname="", level="") -> str:
     async with _lock:
         bid = _new_id("b")
         _doc["books"][bid] = {"id": bid, "title": (title or "كتاب").strip()[:200], "author": author.strip()[:120],
-                              "cat": cid, "level": "", "file": file_id, "size": int(size or 0),
+                              "cat": cid, "level": level, "file": file_id, "size": int(size or 0),
                               "fname": fname[:120], "years": [], "added": time.time(), "by": by}
         _doc["cnodes"][cid]["items"].append(bid)
         await _save()
